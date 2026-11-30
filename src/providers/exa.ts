@@ -34,6 +34,7 @@ export const exa: Provider = {
 			request.config.search.timeoutSeconds,
 			request.signal,
 			"Exa",
+			request.config,
 		));
 		if (!Array.isArray(data?.results)) throw new Error("Exa returned an unexpected response shape");
 		return list(data.results).flatMap((entry): SearchHit[] => {

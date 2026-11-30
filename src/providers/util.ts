@@ -1,3 +1,6 @@
+import type { Config } from "../config.ts";
+import { fetchWithTransport } from "../transport.ts";
+
 export function record(value: unknown): Record<string, unknown> | null {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -29,10 +32,11 @@ export async function requestJson(
 	timeoutSeconds: number,
 	signal: AbortSignal | undefined,
 	label: string,
+	config: Config,
 ): Promise<unknown> {
 	let response: Response;
 	try {
-		response = await fetch(url, { ...init, signal: withTimeout(timeoutSeconds, signal) });
+		response = await fetchWithTransport(url, { ...init, signal: withTimeout(timeoutSeconds, signal) }, config);
 	} catch (error) {
 		if (signal?.aborted) throw new Error("Aborted");
 		throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);

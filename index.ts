@@ -27,6 +27,7 @@ const fetchOutputSchema = Type.Object({
 		content: Type.String(),
 		error: Type.Union([Type.String(), Type.Null()]),
 		cachePath: Type.Optional(Type.String()),
+		sourcePath: Type.Optional(Type.String()),
 		mimeType: Type.Optional(Type.String()),
 		status: Type.Optional(Type.Integer()),
 	})),
@@ -110,7 +111,7 @@ export default function webtools(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "fetch_content",
 		label: "Fetch Content",
-		description: "Fetch URLs as Markdown or raw text. Handles web pages, PDFs, images, and GitHub repositories.",
+		description: "Fetch URLs as Markdown or raw text. Handles web pages, PDFs, images, and GitHub repositories; auth profiles add headers.",
 		promptSnippet: "Fetch a URL, PDF, image, or GitHub repository",
 		promptGuidelines: [
 			"Use fetch_content to read a URL, GitHub repository, or PDF before answering from memory; it returns the source, not a summary.",
@@ -119,6 +120,9 @@ export default function webtools(pi: ExtensionAPI) {
 			url: Type.Optional(Type.String({ description: "URL or GitHub repository URL" })),
 			urls: Type.Optional(Type.Array(Type.String(), { description: "Several URLs, up to 10; fetched three at a time" })),
 			mode: Type.Optional(modeSchema),
+			auth: Type.Optional(Type.Union([Type.String(), Type.Boolean()], {
+				description: "auth profile name for a login-protected page, or true for the only profile",
+			})),
 		}),
 		outputSchema: fetchOutputSchema,
 		exposure: startup.exposure,
@@ -135,7 +139,7 @@ export default function webtools(pi: ExtensionAPI) {
 
 			let items: FetchItem[];
 			try {
-				items = await fetchContent(urls, mode, config, signal);
+				items = await fetchContent(urls, mode, config, signal, params.auth);
 			} catch (error) {
 				return fetchErrorResult(messageOf(error), urls);
 			}

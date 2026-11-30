@@ -28,6 +28,18 @@ export type ProviderConfig = {
 	baseUrl?: string;
 };
 
+export type NetworkTransport = "auto" | "undici" | "curl";
+
+export type AuthProfile = {
+	name: string;
+	hosts: string[];
+	headers: Record<string, string>;
+	cache: "off" | "session";
+};
+
+export type PdfProvider = "auto" | "unpdf" | "command";
+export type PdfCommandOutput = "auto" | "stdout" | "file" | "dir";
+
 export type Config = {
 	exposure: Exposure;
 	search: {
@@ -53,7 +65,19 @@ export type Config = {
 	pdf: {
 		enabled: boolean;
 		maxMB: number;
+		maxPages: number;
+		provider: PdfProvider;
+		command?: string[];
+		commandOutput: PdfCommandOutput;
+		commandTimeoutSeconds: number;
 	};
+	network: {
+		proxy?: string;
+		noProxy: string[];
+		transport: NetworkTransport;
+		curl: string[];
+	};
+	auth: Record<string, AuthProfile>;
 	cache: {
 		dir: string;
 		ttlHours: number;
@@ -61,6 +85,7 @@ export type Config = {
 	};
 	ssrf: {
 		allowRanges: string[];
+		trustProxyDns: boolean;
 	};
 };
 
@@ -140,7 +165,17 @@ export function defaults(): Config {
 		pdf: {
 			enabled: true,
 			maxMB: 20,
+			maxPages: 100,
+			provider: "auto",
+			commandOutput: "auto",
+			commandTimeoutSeconds: 120,
 		},
+		network: {
+			noProxy: [],
+			transport: "auto",
+			curl: ["curl"],
+		},
+		auth: {},
 		cache: {
 			dir: defaultCacheDir(),
 			ttlHours: 24,
@@ -148,6 +183,7 @@ export function defaults(): Config {
 		},
 		ssrf: {
 			allowRanges: [],
+			trustProxyDns: false,
 		},
 	};
 }
@@ -155,7 +191,7 @@ export function defaults(): Config {
 function parseConfig(raw: Record<string, unknown>): Config {
 	const config = defaults();
 	const unknown = Object.keys(raw).find((key) =>
-		!["exposure", "search", "fetch", "providers", "github", "pdf", "cache", "ssrf"].includes(key));
+		!["exposure", "search", "fetch", "providers", "github", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
 	if (unknown) throw new ConfigError(`unknown key "${unknown}"`);
 
 	if (raw.exposure !== undefined) {
@@ -189,6 +225,7 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		if (fetch.maxBytes !== undefined) config.fetch.maxBytes = integer(fetch.maxBytes, "fetch.maxBytes", 1024 * 1024, 50 * 1024 * 1024);
 		if (fetch.userAgent !== undefined) {
 			if (typeof fetch.userAgent !== "string" || !fetch.userAgent.trim()) throw new ConfigError("fetch.userAgent must be a non-empty string");
+			if (/[\r\n]/.test(fetch.userAgent)) throw new ConfigError("fetch.userAgent must not contain a newline");
 			config.fetch.userAgent = fetch.userAgent.trim();
 		}
 	}
@@ -209,6 +246,31 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		}
 	}
 
+	const network = optionalObject(raw.network, "network");
+	if (network) {
+		if (network.proxy !== undefined) {
+			if (typeof network.proxy !== "string") throw new ConfigError("network.proxy must be a string");
+			const proxy = expandEnv(network.proxy).trim();
+			if (proxy) validateProxyUrl(proxy, "network.proxy");
+			config.network.proxy = proxy;
+		}
+		if (network.noProxy !== undefined) config.network.noProxy = stringList(network.noProxy, "network.noProxy", true).map(expandEnv);
+		if (network.transport !== undefined) {
+			if (network.transport !== "auto" && network.transport !== "undici" && network.transport !== "curl") {
+				throw new ConfigError('network.transport must be "auto", "undici", or "curl"');
+			}
+			config.network.transport = network.transport;
+		}
+		if (network.curl !== undefined) config.network.curl = commandList(network.curl, "network.curl");
+	}
+
+	const auth = optionalObject(raw.auth, "auth");
+	if (auth) {
+		for (const [name, value] of Object.entries(auth)) {
+			config.auth[name] = parseAuthProfile(name, value);
+		}
+	}
+
 	const github = optionalObject(raw.github, "github");
 	if (github) {
 		if (github.enabled !== undefined) config.github.enabled = boolean(github.enabled, "github.enabled");
@@ -220,6 +282,24 @@ function parseConfig(raw: Record<string, unknown>): Config {
 	if (pdf) {
 		if (pdf.enabled !== undefined) config.pdf.enabled = boolean(pdf.enabled, "pdf.enabled");
 		if (pdf.maxMB !== undefined) config.pdf.maxMB = integer(pdf.maxMB, "pdf.maxMB", 1, 50);
+		if (pdf.maxPages !== undefined) config.pdf.maxPages = integer(pdf.maxPages, "pdf.maxPages", 1, 1000);
+		if (pdf.provider !== undefined) {
+			if (pdf.provider !== "auto" && pdf.provider !== "unpdf" && pdf.provider !== "command") {
+				throw new ConfigError('pdf.provider must be "auto", "unpdf", or "command"');
+			}
+			config.pdf.provider = pdf.provider;
+		}
+		if (pdf.command !== undefined) config.pdf.command = commandList(pdf.command, "pdf.command");
+		if (pdf.commandOutput !== undefined) {
+			if (pdf.commandOutput !== "auto" && pdf.commandOutput !== "stdout" && pdf.commandOutput !== "file" && pdf.commandOutput !== "dir") {
+				throw new ConfigError('pdf.commandOutput must be "auto", "stdout", "file", or "dir"');
+			}
+			config.pdf.commandOutput = pdf.commandOutput;
+		}
+		if (pdf.commandTimeoutSeconds !== undefined) config.pdf.commandTimeoutSeconds = integer(pdf.commandTimeoutSeconds, "pdf.commandTimeoutSeconds", 1, 600);
+		if (config.pdf.provider === "command" && !config.pdf.command) {
+			throw new ConfigError('pdf.provider "command" requires pdf.command');
+		}
 	}
 
 	const cache = optionalObject(raw.cache, "cache");
@@ -240,6 +320,7 @@ function parseConfig(raw: Record<string, unknown>): Config {
 			}
 			config.ssrf.allowRanges = ssrf.allowRanges as string[];
 		}
+		if (ssrf.trustProxyDns !== undefined) config.ssrf.trustProxyDns = boolean(ssrf.trustProxyDns, "ssrf.trustProxyDns");
 	}
 
 	return config;
@@ -299,6 +380,76 @@ function fetchProviderList(value: unknown): FetchProviderName[] {
 
 export function trimSlash(value: string): string {
 	return value.replace(/\/+$/, "");
+}
+
+function parseAuthProfile(name: string, value: unknown): AuthProfile {
+	if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) {
+		throw new ConfigError(`auth profile name ${JSON.stringify(name)} must start with a letter and contain only letters, numbers, underscores, or hyphens`);
+	}
+	if (!isObject(value)) throw new ConfigError(`auth.${name} must be an object`);
+	const hosts = stringList(value.hosts, `auth.${name}.hosts`, false).map(normalizeHostname);
+	if (hosts.length === 0) throw new ConfigError(`auth.${name}.hosts must not be empty`);
+	if (!isObject(value.headers)) throw new ConfigError(`auth.${name}.headers must be an object`);
+	const headers: Record<string, string> = {};
+	for (const [header, headerValue] of Object.entries(value.headers)) {
+		if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(header)) throw new ConfigError(`auth.${name}.headers contains an invalid header name: ${JSON.stringify(header)}`);
+		if (typeof headerValue !== "string") throw new ConfigError(`auth.${name}.headers.${header} must be a string`);
+		const expanded = expandEnv(headerValue);
+		if (!expanded && headerValue.trim()) throw new ConfigError(`auth.${name}.headers.${header} expands to an empty value; set its environment variable`);
+		if (/[\r\n]/.test(expanded)) throw new ConfigError(`auth.${name}.headers.${header} must not contain a newline`);
+		headers[header] = expanded;
+	}
+	if (Object.keys(headers).length === 0) throw new ConfigError(`auth.${name}.headers must not be empty`);
+	let cache: AuthProfile["cache"] = "off";
+	if (value.cache !== undefined) {
+		if (value.cache !== "off" && value.cache !== "session") throw new ConfigError(`auth.${name}.cache must be "off" or "session"`);
+		cache = value.cache;
+	}
+	return { name, hosts, headers, cache };
+}
+
+function stringList(value: unknown, field: string, allowEmpty: boolean): string[] {
+	if (!Array.isArray(value)) throw new ConfigError(`${field} must be an array`);
+	const result: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string" || !entry.trim()) throw new ConfigError(`${field} must contain non-empty strings`);
+		const trimmed = entry.trim();
+		if (!result.includes(trimmed)) result.push(trimmed);
+	}
+	if (!allowEmpty && result.length === 0) throw new ConfigError(`${field} must not be empty`);
+	return result;
+}
+
+function commandList(value: unknown, field: string): string[] {
+	if (typeof value === "string") {
+		if (!value.trim()) throw new ConfigError(`${field} must be a non-empty string or array`);
+		return [value.trim()];
+	}
+	return stringList(value, field, false);
+}
+
+function normalizeHostname(value: string): string {
+	const host = value.toLowerCase().replace(/\.$/, "");
+	if (!host || host.startsWith(".") || host.endsWith(".") || /[\s\\/?:#@*]/.test(host)) {
+		throw new ConfigError(`invalid hostname in auth profile: ${JSON.stringify(value)}`);
+	}
+	if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(host)) {
+		throw new ConfigError(`invalid hostname in auth profile: ${JSON.stringify(value)}`);
+	}
+	return host;
+}
+
+function validateProxyUrl(value: string, field: string): void {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		throw new ConfigError(`${field} must be a valid proxy URL: ${JSON.stringify(value)}`);
+	}
+	if (!["http:", "https:", "socks4:", "socks5:", "socks5h:"].includes(url.protocol)) {
+		throw new ConfigError(`${field} must use http://, https://, socks4://, socks5://, or socks5h://`);
+	}
+	if (!url.hostname) throw new ConfigError(`${field} must include a host`);
 }
 
 function optionalObject(value: unknown, field: string): Record<string, unknown> | undefined {

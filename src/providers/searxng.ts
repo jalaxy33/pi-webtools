@@ -21,6 +21,7 @@ export const searxng: Provider = {
 			request.config.search.timeoutSeconds,
 			request.signal,
 			"SearXNG",
+			request.config,
 		));
 		if (!Array.isArray(data?.results)) throw new Error("SearXNG returned an unexpected response shape");
 		return list(data.results).flatMap((entry): SearchHit[] => {

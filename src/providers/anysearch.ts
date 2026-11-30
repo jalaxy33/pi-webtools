@@ -20,6 +20,7 @@ export const anysearch: Provider = {
 			request.config.search.timeoutSeconds,
 			request.signal,
 			"AnySearch",
+			request.config,
 		));
 		if (data?.code !== 0) throw new Error(`AnySearch returned error code ${String(data?.code)}`);
 		const payload = record(data.data);

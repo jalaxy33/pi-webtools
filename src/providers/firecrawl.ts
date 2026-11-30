@@ -35,6 +35,7 @@ export const firecrawl: Provider = {
 			request.config.search.timeoutSeconds,
 			request.signal,
 			"Firecrawl",
+			request.config,
 		));
 		if (data?.success === false) throw new Error(`Firecrawl unsuccessful: ${firstText(data.error) || "unknown error"}`);
 		const payload = record(data?.data);

@@ -28,6 +28,7 @@ export const tavily: Provider = {
 			request.config.search.timeoutSeconds,
 			request.signal,
 			"Tavily",
+			request.config,
 		));
 		if (!Array.isArray(data?.results)) throw new Error("Tavily returned an unexpected response shape");
 		return list(data.results).flatMap((entry): SearchHit[] => {

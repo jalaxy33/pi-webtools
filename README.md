@@ -13,7 +13,8 @@ pi install ./pi-webtools            # local checkout
 pi -e ./pi-webtools                 # try once
 ```
 
-Requires Node.js 22.19 or newer, and `git` for GitHub repository fetches.
+Requires Node.js 22.19 or newer, and `git` for GitHub repository fetches. `curl` is only needed
+for SOCKS proxies or `network.transport: "curl"`.
 
 ## Tools
 
@@ -37,12 +38,17 @@ fetch_content({ url: "https://example.com/article" })
 fetch_content({ urls: ["https://a.example", "https://b.example"] })
 fetch_content({ url: "https://github.com/owner/repo" })
 fetch_content({ url: "https://example.com/data.json", mode: "raw" })
+fetch_content({ url: "https://docs.company.com/page", auth: "work" })
 ```
 
 - Web pages are reduced to readable Markdown with Defuddle, then saved under the cache directory.
   If the page is mostly a JavaScript shell, the configured fallback providers are tried.
-- PDFs are converted with local `unpdf`; scanned PDFs without a text layer are not OCR'd.
+- PDFs are read with local `unpdf`, one page at a time. The original PDF and the extracted
+  Markdown are both saved. Scanned PDFs without a text layer are handed back as a file path;
+  see [PDF extraction](#pdf-extraction) for the optional local command hook.
 - Images are saved to the cache; use the `read` tool on the returned path to view one.
+- `auth: "<profile>"` sends the headers configured for that profile. It is limited to HTTPS hosts
+  in the profile, refuses cross-origin redirects, and never uses the hosted extraction fallbacks.
 - GitHub repository URLs are shallow-cloned into the cache. The result contains the local path, the
   top-level entries, and the README. Use `read`, `grep`, or `bash` on the local path for the rest.
   `/tree/<ref>/<path>` lists a directory and `/blob/<ref>/<path>` returns a file.
@@ -63,7 +69,8 @@ return pages.urls.map(({ url, title, content }) => ({ url, title, firstLine: con
 ```
 
 `web_search` resolves to `{ queries: [{ query, provider, results, error }] }` and `fetch_content`
-to `{ urls: [{ url, title, content, error, cachePath? }] }`. Failed searches and fetches resolve with
+to `{ urls: [{ url, title, content, error, cachePath?, sourcePath? }] }`. `cachePath` is the saved
+Markdown; `sourcePath` is the original PDF, when one was saved. Failed searches and fetches resolve with
 `error` set; invalid arguments reject.
 
 ## Exposure
@@ -101,15 +108,31 @@ with `$NAME` or `${NAME}`.
   "providers": {
     "firecrawl": { "baseUrl": "https://api.firecrawl.dev" }
   },
+  "network": {
+    "transport": "auto"
+  },
+  "auth": {
+    "work": {
+      "hosts": ["docs.company.com"],
+      "headers": { "Authorization": "Bearer $DOCS_TOKEN" },
+      "cache": "off"
+    }
+  },
   "github": { "enabled": true, "refreshHours": 168 },
-  "pdf": { "enabled": true, "maxMB": 20 },
+  "pdf": {
+    "enabled": true,
+    "maxMB": 20,
+    "maxPages": 100,
+    "provider": "auto"
+  },
   "cache": {
     "dir": "~/.pi/agent/webtools-cache",
     "ttlHours": 24,
     "repoTtlDays": 7
   },
   "ssrf": {
-    "allowRanges": ["198.18.0.0/15"]
+    "allowRanges": ["198.18.0.0/15"],
+    "trustProxyDns": false
   }
 }
 ```
@@ -137,12 +160,93 @@ without a key, the plugin has a working search path out of the box.
 hosted reader and `firecrawl` needs a key; both see the target URL, so remove them if the pages are
 private. `http` is always tried first.
 
+### Network and proxy
+
+`network.proxy` is an HTTP, HTTPS, or SOCKS proxy URL. Omit it to use `HTTPS_PROXY` /
+`HTTP_PROXY` / `ALL_PROXY`; set it to `""` to force direct connections. `network.noProxy` is
+merged with `NO_PROXY`. Loopback and metadata hosts always bypass the proxy.
+
+```json
+{ "network": { "proxy": "http://127.0.0.1:7890", "noProxy": ["localhost", ".internal"] } }
+```
+
+`network.transport` is `auto` (default), `undici`, or `curl`. `auto` uses undici for HTTP/HTTPS
+proxies and curl for SOCKS or when `network.curl` is customized. `network.curl` is the curl
+command, for example `["curl_chrome146"]`, which is useful for sites that reject Node's TLS
+fingerprint. The command inherits the process environment; only point it at a program you trust.
+The proxy applies only to this plugin's requests, never to Pi's model calls.
+
+`ssrf.trustProxyDns` skips the local DNS preflight for hostnames carried by a configured proxy.
+Use it only when the proxy resolves DNS remotely. Literal private IPs and `NO_PROXY` hosts are
+still checked locally.
+
+### Auth profiles
+
+`auth.<name>` is only used by `fetch_content({ auth: "<name>" })`, or `auth: true` when exactly one
+profile exists. A profile requires:
+
+- `hosts`: non-empty hostnames; subdomains match too.
+- `headers`: header name to value. `$ENV` and `${ENV}` are expanded, so tokens stay out of the file.
+  A referenced variable that is unset is a config error, not an empty header.
+- `cache`: `"off"` (default) or `"session"`.
+
+Auth fetches require HTTPS, stay on the original origin, and skip Jina/Firecrawl. They are for pages
+behind a login, not for browser automation. The plugin does not read Chromium cookie databases; put
+the value you need in `headers`, or use a browser tool for pages that require a real browser session.
+
+### PDF extraction
+
+The default is local `unpdf` text extraction. Each page is emitted as
+`<!-- Page N -->` followed by its text. The original PDF is saved next to the Markdown, so an agent
+can use a different tool when needed.
+
+`pdf.provider` is `auto` (default), `unpdf`, or `command`:
+
+- `auto`: run `pdf.command` when configured, then fall back to `unpdf`.
+- `unpdf`: local text extraction only.
+- `command`: run `pdf.command`; fail instead of falling back.
+
+`pdf.command` is an argv array. Each element supports these placeholders:
+
+| Placeholder | Value |
+|---|---|
+| `{input}` | the PDF file |
+| `{outputDir}` | an empty directory for outputs |
+| `{outputFile}` | preferred Markdown output path |
+| `{maxPages}` | the configured page limit |
+
+The command runs without a shell, with `PDF_INPUT`, `PDF_OUTPUT_DIR`, `PDF_OUTPUT_FILE`, and
+`PDF_MAX_PAGES` in the environment. It inherits the rest of the process environment, including any
+API keys, so only configure a command you trust. The page limit is advisory for an external command; the plugin
+cannot enforce it inside a program it does not control. Output is read from `{outputFile}`, then the
+largest `.md`/`.txt` file under `{outputDir}`, then stdout, unless `pdf.commandOutput` is set to
+`"stdout"`, `"file"`, or `"dir"`. A failed command falls back to `unpdf` under `auto`.
+
+Examples:
+
+```json
+{ "pdf": { "command": ["pdftotext", "-layout", "{input}", "{outputFile}"] } }
+```
+
+```json
+{
+  "pdf": {
+    "command": ["marker_single", "{input}", "--output_dir", "{outputDir}", "--output_format", "markdown"]
+  }
+}
+```
+
+For OCRmyPDF or a hosted parser, point `pdf.command` at a small wrapper script. The plugin does not
+bundle an OCR engine and does not upload PDFs anywhere by default. If the text layer is empty, the
+tool returns the saved PDF path and a hint to run a local OCR/parser or read the pages as images.
+
 ## Files
 
 ```
 ~/.pi/agent/webtools.json          # configuration
 ~/.pi/agent/webtools-cache/        # disposable cache
   pages/<sha256>.md
+  pdf/<sha256>.pdf
   pdf/<sha256>.md
   images/<sha256>.<ext>
   repos/<owner>/<repo>/
@@ -169,11 +273,13 @@ rm -rf ~/.pi/agent/webtools-cache
 - Only `http` and `https` are fetched. Hostnames are resolved and loopback, private, link-local, and
   other reserved addresses are refused. `ssrf.allowRanges` exempts specific CIDR ranges, such as the
   fake-IP range many transparent proxies use.
-- Every redirect is validated again. Responses are capped at `fetch.maxBytes` (5 MB by default);
-  PDF extraction is additionally bounded by `pdf.maxMB` (20 MB). Requests time out after 30 seconds.
-- No proxy setting, browser-cookie extraction, authenticated fetch profile, or MCP server.
+- Every redirect is validated again. Text responses are capped at `fetch.maxBytes` (5 MB by default).
+  When PDF extraction is enabled, the read cap is raised to `pdf.maxMB` (20 MB) so PDFs can be
+  fetched. Requests time out after 30 seconds.
+- Proxying is supported through `network.proxy`; authenticated fetches use static headers from
+  `auth` profiles. The plugin does not read browser cookie databases and has no MCP server.
 - No curator, no AI summary, no `answer` or `extract` mode, no YouTube or local video, no GitHub
-  PR/issue rendering, and no OCR for scanned PDFs.
+  PR/issue rendering, and no bundled OCR engine. Scanned PDFs need `pdf.command`.
 - GitHub `tree` and `blob` URLs treat the first path segment after `tree`/`blob` as the ref. Branch
   names containing `/` need to be reached through the repository view instead.
 
@@ -190,6 +296,14 @@ rm -rf ~/.pi/agent/web-search-cache ~/.pi/agent/pi-web-access
 The mapping is direct for keys and base URLs (`tavilyApiKey` → `providers.tavily.apiKey`,
 `firecrawlBaseUrl` → `providers.firecrawl.baseUrl`, and so on). `maxInlineContentChars` becomes
 `fetch.maxInlineChars`. `ssrf.allowRanges` keeps the same name and meaning.
+
+The old top-level `proxy` becomes `network.proxy`; `fetchContent.curl` becomes `network.curl` with
+`network.transport: "curl"` when you want it for every request. `lockProxy` has no equivalent
+because there is no per-call proxy parameter. `allowBrowserCookies` and
+`authFetch` are not migrated: put the needed token or cookie in an `auth.<name>.headers` entry
+instead. `pdf.maxSizeMB` becomes `pdf.maxMB`, and `pdf.maxPages` keeps its name. The old Datalab,
+Gemini, and self-hosted PDF endpoints are not built in; point `pdf.command` at a local CLI or
+wrapper instead.
 
 ## Development
 

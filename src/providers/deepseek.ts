@@ -27,6 +27,7 @@ export const deepseek: Provider = {
 			request.config.search.timeoutSeconds,
 			request.signal,
 			"DeepSeek",
+			request.config,
 		));
 		if (!Array.isArray(data?.results)) throw new Error("DeepSeek returned an unexpected response shape");
 		return list(data.results).flatMap((entry): SearchHit[] => {

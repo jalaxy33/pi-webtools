@@ -22,6 +22,7 @@ export type FetchItem = {
 	content: string;
 	error: string | null;
 	cachePath?: string;
+	sourcePath?: string;
 	mimeType?: string;
 	status?: number;
 };

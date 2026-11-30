@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import ipaddr from "ipaddr.js";
 import type { Config } from "./config.ts";
+import { fetchWithTransport, resolveProxy } from "./transport.ts";
 
 export type FetchedResponse = {
 	url: string;
@@ -24,6 +25,7 @@ export async function fetchRemote(
 		method?: string;
 		body?: string | Uint8Array;
 		maxBytes?: number;
+		sameOrigin?: boolean;
 	} = {},
 ): Promise<FetchedResponse> {
 	const maxBytes = options.maxBytes ?? config.fetch.maxBytes;
@@ -32,6 +34,7 @@ export async function fetchRemote(
 	const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 
 	let url = new URL(rawUrl);
+	const originalOrigin = url.origin;
 	let method = options.method ?? "GET";
 	let body = options.body;
 
@@ -39,7 +42,7 @@ export async function fetchRemote(
 		await assertUrlAllowed(url, config);
 		let response: Response;
 		try {
-			response = await fetch(url, {
+			response = await fetchWithTransport(url, {
 				method,
 				body,
 				redirect: "manual",
@@ -51,7 +54,7 @@ export async function fetchRemote(
 					...(method === "GET" || method === "HEAD" ? { "Cache-Control": "no-cache" } : {}),
 					...options.headers,
 				},
-			});
+			}, config, { maxBytes });
 		} catch (error) {
 			if (timeout.aborted) throw new Error(`Request timed out after ${config.fetch.timeoutSeconds}s`);
 			throw new Error(describeFetchError(error));
@@ -61,6 +64,9 @@ export async function fetchRemote(
 		if (REDIRECT_STATUSES.has(response.status) && location) {
 			if (redirects >= MAX_REDIRECTS) throw new Error(`Too many redirects (more than ${MAX_REDIRECTS})`);
 			const next = new URL(location, url);
+			if (options.sameOrigin && next.origin !== originalOrigin) {
+				throw new Error(`Refused cross-origin redirect: ${originalOrigin} -> ${next.origin}`);
+			}
 			if (response.status === 303) {
 				method = "GET";
 				body = undefined;
@@ -88,8 +94,10 @@ export async function assertUrlAllowed(url: URL, config: Config): Promise<void> 
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
 		throw new Error(`Unsupported URL scheme: ${url.protocol}`);
 	}
-	const hostname = url.hostname.replace(/^\[|\]$/g, "");
+	const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
 	if (!hostname) throw new Error("URL has no hostname");
+	const proxy = resolveProxy(url, config).proxy;
+	if (config.ssrf.trustProxyDns && proxy && !ipaddr.isValid(hostname)) return;
 	const addresses = await resolveHost(hostname);
 	const allowRanges = parseAllowRanges(config.ssrf.allowRanges);
 	for (const address of addresses) {
@@ -118,7 +126,7 @@ const NON_PUBLIC_FOR_HOSTED = new Set([
 // without sending private addresses to a third party.
 export async function isPublicHost(hostname: string, config: Config): Promise<boolean> {
 	try {
-		const addresses = await resolveHost(hostname);
+		const addresses = await resolveHost(hostname.replace(/\.$/, ""));
 		const allowRanges = parseAllowRanges(config.ssrf.allowRanges);
 		return addresses.every((address) => {
 			const normalized = normalizeAddress(address);

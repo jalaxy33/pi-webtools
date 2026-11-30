@@ -28,6 +28,7 @@ export const brave: Provider = {
 			request.config.search.timeoutSeconds,
 			request.signal,
 			"Brave",
+			request.config,
 		));
 		const web = record(data?.web);
 		const entries = web?.results;

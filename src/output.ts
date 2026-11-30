@@ -51,6 +51,7 @@ export function formatFetchOutput(items: FetchItem[], maxChars: number): { text:
 		if (content.length <= available) {
 			parts.push("");
 			parts.push(content);
+			if (item.sourcePath) parts.push(`Source PDF: ${item.sourcePath}`);
 			remaining -= header.length + content.length;
 		} else {
 			truncated = true;
@@ -72,7 +73,11 @@ export function formatFetchOutput(items: FetchItem[], maxChars: number): { text:
 }
 
 function omission(item: FetchItem, shown: number): string {
-	const where = item.cachePath ? ` Full text: ${item.cachePath}` : "";
+	const paths = [
+		item.cachePath ? `Full text: ${item.cachePath}` : "",
+		item.sourcePath ? `Source PDF: ${item.sourcePath}` : "",
+	].filter(Boolean).join(" ");
+	const where = paths ? ` ${paths}` : "";
 	if (shown === 0) return `[Content omitted: ${item.content.length} chars.${where}]`;
 	return `[Content truncated: showing ${shown} of ${item.content.length} chars.${where}]`;
 }

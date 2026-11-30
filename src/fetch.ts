@@ -1,33 +1,38 @@
-import type { Config } from "./config.ts";
+import type { AuthProfile, Config } from "./config.ts";
+import { assertAuthUrl, authHeaders, resolveAuthProfile } from "./auth.ts";
 import { providerConfig } from "./config.ts";
 import { pruneCache, writeCacheFile } from "./cache.ts";
 import { fetchGitHub, parseGitHubUrl } from "./github.ts";
 import { fetchRemote, isHtmlContentType, isImageContentType, isPdfBytes, isPdfResponse, isPublicHost, isTextContentType, imageExtension } from "./http.ts";
-import { extractPdfText } from "./pdf.ts";
+import { extractPdfText, pdfTitle } from "./pdf.ts";
+import { runPdfCommand } from "./pdf-command.ts";
+import { fetchWithTransport } from "./transport.ts";
 import { extractReadable, titleFromText } from "./readable.ts";
 import type { FetchItem, FetchMode } from "./types.ts";
 
 const MIN_USEFUL_CHARS = 500;
 const CONCURRENCY = 3;
 
-export async function fetchContent(urls: string[], mode: FetchMode, config: Config, signal?: AbortSignal): Promise<FetchItem[]> {
+export async function fetchContent(urls: string[], mode: FetchMode, config: Config, signal?: AbortSignal, authRequest?: string | boolean): Promise<FetchItem[]> {
 	await pruneCache(config).catch(() => {});
+	const auth = resolveAuthProfile(authRequest, config);
 	return mapLimit(urls, CONCURRENCY, async (url) => {
 		try {
-			return await fetchOne(url, mode, config, signal);
+			return await fetchOne(url, mode, config, signal, auth);
 		} catch (error) {
 			return errorItem(url, messageOf(error));
 		}
 	});
 }
 
-export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, signal?: AbortSignal): Promise<FetchItem> {
+export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
 	const url = normalizeUrl(rawUrl);
 	if (signal?.aborted) return errorItem(url, "Aborted");
+	if (auth) assertAuthUrl(auth, url);
 
 	let github;
 	try {
-		github = parseGitHubUrl(url);
+		github = auth ? null : parseGitHubUrl(url);
 	} catch {
 		github = null;
 	}
@@ -36,13 +41,13 @@ export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, 
 		return item;
 	}
 
-	if (mode === "raw") return fetchRaw(url, config, signal);
-	return fetchReadable(url, config, signal);
+	if (mode === "raw") return fetchRaw(url, config, signal, auth);
+	return fetchReadable(url, config, signal, auth);
 }
 
-async function fetchRaw(url: string, config: Config, signal?: AbortSignal): Promise<FetchItem> {
+async function fetchRaw(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
 	try {
-		const response = await fetchRemote(url, config, { signal });
+		const response = await fetchRemote(url, config, { signal, headers: authHeaders(auth), sameOrigin: Boolean(auth) });
 		if (isPdfResponse(response.url, response.contentType, response.mimeType) || isPdfBytes(response.bytes)) {
 			return errorItem(url, "PDFs are binary; use readable mode to extract their text", response.status);
 		}
@@ -51,7 +56,7 @@ async function fetchRaw(url: string, config: Config, signal?: AbortSignal): Prom
 		}
 		const prefix = response.status >= 400 ? `HTTP ${response.status}\n\n` : "";
 		const content = prefix + response.text;
-		const cachePath = await saveText(config, "pages", `${url}#raw`, content, "txt");
+		const cachePath = !auth || auth.cache === "session" ? await saveText(config, "pages", `${url}#raw`, content, "txt") : undefined;
 		return {
 			url,
 			title: titleFromText(response.text, url),
@@ -65,15 +70,17 @@ async function fetchRaw(url: string, config: Config, signal?: AbortSignal): Prom
 	}
 }
 
-async function fetchReadable(url: string, config: Config, signal?: AbortSignal): Promise<FetchItem> {
+async function fetchReadable(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
 	const failures: string[] = [];
 	let primary: FetchItem | null = null;
 
 	try {
-		primary = await fetchViaHttp(url, config, signal);
+		primary = await fetchViaHttp(url, config, signal, auth);
 	} catch (error) {
+		if (signal?.aborted) return errorItem(url, "Aborted");
 		failures.push(`http: ${messageOf(error)}`);
 	}
+	if (auth) return primary ?? errorItem(url, failures.join("; ") || "Could not fetch the URL");
 
 	if (primary) {
 		if (primary.error === null && primary.content.length >= MIN_USEFUL_CHARS) return primary;
@@ -93,36 +100,68 @@ async function fetchReadable(url: string, config: Config, signal?: AbortSignal):
 	return errorItem(url, failures.length > 0 ? failures.join("; ") : "Could not fetch the URL");
 }
 
-async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal): Promise<FetchItem> {
+async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
 	const maxBytes = Math.max(config.fetch.maxBytes, config.pdf.enabled ? config.pdf.maxMB * 1024 * 1024 : 0);
-	const response = await fetchRemote(url, config, { signal, maxBytes });
+	const response = await fetchRemote(url, config, {
+		signal,
+		maxBytes,
+		headers: authHeaders(auth),
+		sameOrigin: Boolean(auth),
+	});
+	const saveCache = !auth || auth.cache === "session";
 	if (response.status >= 400) {
 		return errorItem(url, `HTTP ${response.status}`, response.status);
 	}
 
 	if (isPdfResponse(response.url, response.contentType, response.mimeType) || isPdfBytes(response.bytes)) {
 		if (!config.pdf.enabled) return errorItem(url, "PDF extraction is disabled by pdf.enabled", response.status);
-		try {
-			const pdf = await extractPdfText(response.bytes);
-			if (!pdf.text) return errorItem(url, "PDF contains no extractable text (scanned PDFs are not supported)", response.status);
-			const cachePath = await saveText(config, "pdf", url, pdf.text, "md");
-			return {
-				url,
-				title: titleFromText(pdf.text, url),
-				content: pdf.text,
-				error: null,
-				mimeType: response.mimeType,
-				status: response.status,
-				...(cachePath ? { cachePath } : {}),
-			};
-		} catch (error) {
-			return errorItem(url, `PDF extraction failed: ${messageOf(error)}`, response.status);
+		const sourcePath = saveCache ? await saveBytes(config, "pdf", url, response.bytes, "pdf") : undefined;
+		const errors: string[] = [];
+		let text = "";
+
+		if (config.pdf.provider !== "unpdf" && config.pdf.command) {
+			try {
+				text = await runPdfCommand(response.bytes, config, config.pdf.maxPages, signal);
+			} catch (error) {
+				if (signal?.aborted) return errorItem(url, "Aborted", response.status);
+				errors.push(`command: ${messageOf(error)}`);
+				if (config.pdf.provider === "command") {
+					return pdfFailure(url, errors.join("; "), response.status, sourcePath, config);
+				}
+			}
 		}
+
+		if (!text && config.pdf.provider !== "command") {
+			try {
+				const pdf = await extractPdfText(response.bytes, config.pdf.maxPages);
+				text = pdf.text;
+				if (text && pdf.truncated) text += `\n\n[Extracted pages 1-${pdf.pages} of ${pdf.totalPages}.]`;
+			} catch (error) {
+				errors.push(`unpdf: ${messageOf(error)}`);
+			}
+		}
+
+		if (!text) {
+			const detail = errors.length > 0 ? ` (${errors.join("; ")})` : "";
+			return pdfFailure(url, `PDF has no extractable text layer${detail}`, response.status, sourcePath, config);
+		}
+
+		const cachePath = saveCache ? await saveText(config, "pdf", url, text, "md") : undefined;
+		return {
+			url,
+			title: pdfTitle(text, url),
+			content: text,
+			error: null,
+			mimeType: response.mimeType,
+			status: response.status,
+			...(cachePath ? { cachePath } : {}),
+			...(sourcePath ? { sourcePath } : {}),
+		};
 	}
 
 	if (isImageContentType(response.mimeType)) {
-		const cachePath = await saveBytes(config, "images", url, response.bytes, imageExtension(response.mimeType));
-		if (!cachePath) return errorItem(url, "Could not save the image to the cache", response.status);
+		const cachePath = saveCache ? await saveBytes(config, "images", url, response.bytes, imageExtension(response.mimeType)) : undefined;
+		if (!cachePath) return errorItem(url, auth ? "Authenticated image fetches need auth cache session" : "Could not save the image to the cache", response.status);
 		return {
 			url,
 			title: titleFromUrl(url),
@@ -144,7 +183,7 @@ async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal): 
 		if (!readable.content) {
 			return errorItem(url, "Could not extract readable content from the page", response.status);
 		}
-		const cachePath = await saveText(config, "pages", url, readable.content, "md");
+		const cachePath = saveCache ? await saveText(config, "pages", url, readable.content, "md") : undefined;
 		return {
 			url,
 			title: readable.title || titleFromText(readable.content, url),
@@ -158,7 +197,7 @@ async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal): 
 
 	if (isTextContentType(response.mimeType)) {
 		const content = response.text;
-		const cachePath = await saveText(config, "pages", url, content, "md");
+		const cachePath = saveCache ? await saveText(config, "pages", url, content, "md") : undefined;
 		return {
 			url,
 			title: titleFromText(content, url),
@@ -233,7 +272,7 @@ async function fetchViaJina(url: string, config: Config, signal?: AbortSignal): 
 
 async function fetchViaFirecrawl(url: string, config: Config, apiKey: string | undefined, baseUrl: string, signal?: AbortSignal): Promise<FetchItem | null> {
 	const timeout = AbortSignal.timeout(config.fetch.timeoutSeconds * 1000);
-	const response = await fetch(`${baseUrl}/v2/scrape`, {
+	const response = await fetchWithTransport(`${baseUrl}/v2/scrape`, {
 		method: "POST",
 		headers: {
 			...(apiKey ? { "Authorization": `Bearer ${apiKey}` } : {}),
@@ -241,7 +280,7 @@ async function fetchViaFirecrawl(url: string, config: Config, apiKey: string | u
 		},
 		body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true }),
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-	});
+	}, config);
 	if (!response.ok) {
 		const body = await response.text().catch(() => "");
 		throw new Error(`Firecrawl error ${response.status}: ${redact(body.slice(0, 300), apiKey)}`);
@@ -270,7 +309,7 @@ async function saveText(config: Config, kind: "pages" | "pdf", key: string, text
 	}
 }
 
-async function saveBytes(config: Config, kind: "images", key: string, bytes: Uint8Array, extension: string): Promise<string | undefined> {
+async function saveBytes(config: Config, kind: "pdf" | "images", key: string, bytes: Uint8Array, extension: string): Promise<string | undefined> {
 	try {
 		return await writeCacheFile(config, kind, key, bytes, extension);
 	} catch {
@@ -294,6 +333,15 @@ function titleFromUrl(url: string): string {
 	} catch {
 		return url;
 	}
+}
+
+function pdfFailure(url: string, error: string, status: number, sourcePath: string | undefined, config: Config): FetchItem {
+	const suffix = sourcePath
+		? ` PDF saved to ${sourcePath}. Use bash with a local OCR/parser (for example ocrmypdf, marker, or pdftotext), or read the PDF pages as images.`
+		: config.pdf.command
+			? " The PDF was not cached; check cache.dir or auth cache settings."
+			: " Configure pdf.command with a local OCR/parser for scanned documents.";
+	return { url, title: "", content: "", error: `${error}.${suffix}`, status, ...(sourcePath ? { sourcePath } : {}) };
 }
 
 function errorItem(url: string, error: string, status?: number): FetchItem {

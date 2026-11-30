@@ -65,10 +65,28 @@ export async function pruneCache(config: Config): Promise<void> {
 			try {
 				const info = await stat(path);
 				if (info.isFile() && info.mtimeMs < fileCutoff) await unlink(path);
+				else if (info.isDirectory() && kind === "pdf" && name.startsWith(".cmd-") && info.mtimeMs < fileCutoff) {
+					await rm(path, { recursive: true, force: true });
+				}
 			} catch {
 				// Another process may have removed it first.
 			}
 		}
+	}
+
+	const curl = join(root, "curl");
+	try {
+		for (const name of await readdir(curl)) {
+			const path = join(curl, name);
+			try {
+				const info = await stat(path);
+				if (info.isDirectory() && info.mtimeMs < fileCutoff) await rm(path, { recursive: true, force: true });
+			} catch {
+				// Another process may have removed it first.
+			}
+		}
+	} catch {
+		// No curl temp directory yet.
 	}
 
 	const repos = join(root, "repos");

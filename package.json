@@ -1,7 +1,7 @@
 {
   "name": "@jalaxy33/pi-webtools",
   "version": "0.1.0",
-  "description": "Web search and page, PDF, and GitHub repo fetching for Pi. Two tools, no curator, no video.",
+  "description": "Web search and page, PDF, and GitHub repo fetching for Pi. Two tools, no curator, no video, optional proxy and auth headers.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -49,6 +49,7 @@
     "ipaddr.js": "^2.2.0",
     "linkedom": "^0.18.12",
     "turndown": "^7.2.0",
+    "undici": "^8.14.0",
     "unpdf": "^1.9.1"
   },
   "peerDependencies": {
