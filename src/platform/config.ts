@@ -52,7 +52,7 @@ export type Config = {
 		userAgent: string;
 	};
 	providers: Partial<Record<ProviderName, ProviderConfig>>;
-	github: {
+	repos: {
 		enabled: boolean;
 		timeoutSeconds: number;
 		refreshHours: number;
@@ -153,7 +153,7 @@ export function defaults(): Config {
 			userAgent: DEFAULT_USER_AGENT,
 		},
 		providers: {},
-		github: {
+		repos: {
 			enabled: true,
 			timeoutSeconds: 60,
 			refreshHours: 24 * 7,
@@ -194,7 +194,7 @@ export function defaults(): Config {
 function parseConfig(raw: Record<string, unknown>): Config {
 	const config = defaults();
 	const unknown = Object.keys(raw).find((key) =>
-		!["exposure", "search", "fetch", "providers", "github", "documents", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
+		!["exposure", "search", "fetch", "providers", "repos", "github", "documents", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
 	if (unknown) throw new ConfigError(`unknown key "${unknown}"`);
 
 	if (raw.exposure !== undefined) {
@@ -280,11 +280,14 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		}
 	}
 
-	const github = optionalObject(raw.github, "github");
-	if (github) {
-		if (github.enabled !== undefined) config.github.enabled = boolean(github.enabled, "github.enabled");
-		if (github.timeoutSeconds !== undefined) config.github.timeoutSeconds = integer(github.timeoutSeconds, "github.timeoutSeconds", 5, 600);
-		if (github.refreshHours !== undefined) config.github.refreshHours = integer(github.refreshHours, "github.refreshHours", 1, 24 * 365);
+	const repos = optionalObject(raw.repos, "repos");
+	const legacyGithub = optionalObject(raw.github, "github");
+	const repoSource = repos ?? legacyGithub;
+	if (repoSource) {
+		const field = repos ? "repos" : "github";
+		if (repoSource.enabled !== undefined) config.repos.enabled = boolean(repoSource.enabled, `${field}.enabled`);
+		if (repoSource.timeoutSeconds !== undefined) config.repos.timeoutSeconds = integer(repoSource.timeoutSeconds, `${field}.timeoutSeconds`, 5, 600);
+		if (repoSource.refreshHours !== undefined) config.repos.refreshHours = integer(repoSource.refreshHours, `${field}.refreshHours`, 1, 24 * 365);
 	}
 
 	const documents = optionalObject(raw.documents, "documents");

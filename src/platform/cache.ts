@@ -51,9 +51,10 @@ export async function saveBytes(config: Config, kind: "documents" | "images", ke
 	}
 }
 
-export function repoCachePath(config: Config, owner: string, repo: string, ref?: string): string {
+export function repoCachePath(config: Config, host: string, owner: string, repo: string, ref?: string): string {
 	const suffix = ref ? `--${sanitize(ref)}` : "";
-	return join(cacheRoot(config), "repos", owner, `${repo}${suffix}`);
+	const namespace = owner.split("/").filter(Boolean).map(sanitize);
+	return join(cacheRoot(config), "repos", sanitize(host), ...namespace, `${sanitize(repo)}${suffix}`);
 }
 
 export async function touchPath(path: string): Promise<void> {
@@ -106,34 +107,43 @@ export async function pruneCache(config: Config): Promise<void> {
 	}
 
 	const repos = join(root, "repos");
-	let owners: string[];
+	await pruneRepoDirectories(repos, repoCutoff, true).catch(() => {});
+}
+
+async function pruneRepoDirectories(dir: string, cutoff: number, root = false): Promise<void> {
+	let entries;
 	try {
-		owners = await readdir(repos);
+		entries = await readdir(dir, { withFileTypes: true });
 	} catch {
 		return;
 	}
-	for (const owner of owners) {
-		const ownerDir = join(repos, owner);
-		let names: string[];
-		try {
-			names = await readdir(ownerDir);
-		} catch {
-			continue;
-		}
-		for (const name of names) {
-			const repoDir = join(ownerDir, name);
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		const path = join(dir, entry.name);
+		if (await isRepository(path)) {
 			try {
-				const info = await stat(repoDir);
-				if (info.isDirectory() && info.mtimeMs < repoCutoff) await rm(repoDir, { recursive: true, force: true });
+				const info = await stat(path);
+				if (info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true });
 			} catch {
 				// Ignore races with another Pi process.
 			}
+			continue;
 		}
-		try {
-			if ((await readdir(ownerDir)).length === 0) await rm(ownerDir, { recursive: true, force: true });
-		} catch {
-			// Ignore races.
-		}
+		await pruneRepoDirectories(path, cutoff);
+	}
+	if (root) return;
+	try {
+		if ((await readdir(dir)).length === 0) await rm(dir, { recursive: true, force: true });
+	} catch {
+		// Ignore races.
+	}
+}
+
+async function isRepository(path: string): Promise<boolean> {
+	try {
+		return (await stat(join(path, ".git"))).isDirectory();
+	} catch {
+		return false;
 	}
 }
 

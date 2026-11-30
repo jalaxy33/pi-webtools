@@ -7,7 +7,7 @@ import { titleFromText } from "../shared/text.ts";
 import { isTextExtension, normalizeUrl } from "../shared/url.ts";
 import { errorItem, messageOf } from "./errors.ts";
 import { tryFallbacks } from "./fallback.ts";
-import { fetchGitHub, parseGitHubUrl } from "./github.ts";
+import { fetchRepo, parseRepoUrl } from "./repo.ts";
 import { fetchViaHttp } from "./http.ts";
 import type { FetchItem, FetchMode } from "./types.ts";
 
@@ -31,14 +31,14 @@ export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, 
 	if (signal?.aborted) return errorItem(url, "Aborted");
 	if (auth) assertAuthUrl(auth, url);
 
-	let github;
+	let repo;
 	try {
-		github = auth ? null : parseGitHubUrl(url);
+		repo = auth ? null : parseRepoUrl(url);
 	} catch {
-		github = null;
+		repo = null;
 	}
-	if (github && config.github.enabled) {
-		return fetchGitHub(github, config, signal);
+	if (repo && config.repos.enabled) {
+		return fetchRepo(repo, config, signal);
 	}
 
 	if (mode === "raw") return fetchRaw(url, config, signal, auth);

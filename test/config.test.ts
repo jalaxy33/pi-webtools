@@ -146,3 +146,13 @@ test("rejects mixing search.providers with legacy search fields", async () => {
 		expect(() => loadConfig(path)).toThrow(/cannot be combined/);
 	});
 });
+
+test("parses repos settings and the legacy github alias", async () => {
+	await withConfig({ repos: { enabled: false, timeoutSeconds: 30, refreshHours: 12 } }, async (path) => {
+		const config = loadConfig(path);
+		expect(config.repos).toEqual({ enabled: false, timeoutSeconds: 30, refreshHours: 12 });
+	});
+	await withConfig({ github: { enabled: false, timeoutSeconds: 40, refreshHours: 24 } }, async (path) => {
+		expect(loadConfig(path).repos).toEqual({ enabled: false, timeoutSeconds: 40, refreshHours: 24 });
+	});
+});

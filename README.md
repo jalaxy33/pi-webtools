@@ -4,7 +4,7 @@ Web search and page/document fetching for Pi. Two tools, no curator, no AI summa
 
 `web_search` returns raw titles, URLs, and snippets. `fetch_content` returns the source as
 Markdown or raw text, and handles web pages, PDFs, Word/PowerPoint/Excel files, EPUB/MOBI,
-images, and GitHub repositories.
+images, and repositories on GitHub, GitLab, Bitbucket, Codeberg/Gitea, or any HTTPS `.git` URL.
 
 ## Install
 
@@ -14,7 +14,7 @@ pi install ./pi-webtools            # local checkout
 pi -e ./pi-webtools                 # try once
 ```
 
-Requires Node.js 22.19 or newer, and `git` for GitHub repository fetches. `curl` is only needed
+Requires Node.js 22.19 or newer, and `git` for repository fetches. `curl` is only needed
 for SOCKS proxies or `network.transport: "curl"`.
 
 ## Tools
@@ -38,6 +38,8 @@ no summary. Batch queries run three at a time. An explicit `provider` disables t
 fetch_content({ url: "https://example.com/article" })
 fetch_content({ urls: ["https://a.example", "https://b.example"] })
 fetch_content({ url: "https://github.com/owner/repo" })
+fetch_content({ url: "https://gitlab.com/group/project/-/tree/main/src" })
+fetch_content({ url: "https://git.example.com/team/repo.git" })
 fetch_content({ url: "https://example.com/data.json", mode: "raw" })
 fetch_content({ url: "https://docs.company.com/page", auth: "work" })
 ```
@@ -50,9 +52,12 @@ fetch_content({ url: "https://docs.company.com/page", auth: "work" })
 - Images are saved to the cache by default; `documents.images: "ocr"` runs OCR on them instead.
 - `auth: "<profile>"` sends the headers configured for that profile. It is limited to HTTPS hosts
   in the profile, refuses cross-origin redirects, and never uses the hosted extraction fallbacks.
-- GitHub repository URLs are shallow-cloned into the cache. The result contains the local path, the
+- Repository URLs are shallow-cloned into the cache. The result contains the local path, the
   top-level entries, and the README. Use `read`, `grep`, or `bash` on the local path for the rest.
-  `/tree/<ref>/<path>` lists a directory and `/blob/<ref>/<path>` returns a file.
+  GitHub uses `/tree/<ref>/<path>` and `/blob/<ref>/<path>`; GitLab uses `/-/tree/...` and
+  `/-/blob/...`; Bitbucket uses `/src/...` and `/raw/...`; Codeberg/Gitea uses `/src/branch/...`
+  and `/raw/branch/...`. Any other public HTTPS host is recognized when the URL ends in `.git`.
+  The plugin does not pass git credentials, so private repositories are out of scope.
 - `mode: "raw"` returns the HTTP body as text and never uses an extraction fallback.
 
 When `fetch_content` is called directly, long content is cut at `fetch.maxInlineChars` and the full
@@ -118,7 +123,7 @@ with `$NAME` or `${NAME}`.
       "cache": "off"
     }
   },
-  "github": { "enabled": true, "refreshHours": 168 },
+  "repos": { "enabled": true, "refreshHours": 168 },
   "documents": {
     "enabled": true,
     "maxMB": 20,
@@ -164,6 +169,10 @@ without a key, the plugin has a working search path out of the box. A tool call 
 `fetch.providers` is the ordered fallback chain. `http` is local extraction. `jina` is a keyless
 hosted reader and `firecrawl` needs a key; both see the target URL, so remove them if the pages are
 private. `http` is always tried first.
+
+`repos` controls repository fetching: `enabled`, `timeoutSeconds`, and `refreshHours`. The old
+`github` section is accepted as an alias; new config should use `repos`. Repository clones accept
+HTTPS URLs only; the plugin does not pass git credentials or support SSH clone URLs.
 
 ### Network and proxy
 
@@ -327,7 +336,7 @@ unless `documents.ocr` is enabled.
   documents/<sha256>.<ext>
   documents/<sha256>.md
   images/<sha256>.<ext>
-  repos/<owner>/<repo>/
+  repos/<host>/<owner>/<repo>--<ref>/   # ref is omitted for repository root URLs
 ```
 
 The cache is cleaned by `pi-clear` automatically. To keep the config through a clean, add it to
@@ -356,11 +365,13 @@ rm -rf ~/.pi/agent/webtools-cache
   documents can be fetched. Requests time out after 30 seconds.
 - Proxying is supported through `network.proxy`; authenticated fetches use static headers from
   `auth` profiles. The plugin does not read browser cookie databases and has no MCP server.
-- No curator, no AI summary, no `answer` or `extract` mode, no YouTube or local video, no GitHub
+- No curator, no AI summary, no `answer` or `extract` mode, no YouTube or local video, no repository
   PR/issue rendering, and no bundled OCR engine. Scanned documents need `documents.command` or the
   optional DeepSeek OCR upload.
-- GitHub `tree` and `blob` URLs treat the first path segment after `tree`/`blob` as the ref. Branch
-  names containing `/` need to be reached through the repository view instead.
+- Repository tree/blob URLs treat the first path segment after the platform marker as the ref.
+  Branch names containing `/` need to be reached through the repository view instead.
+- Repository fetching accepts HTTPS URLs only. The plugin does not pass git credentials or support
+  SSH clone URLs; private repositories are out of scope.
 
 ## Migrating from pi-web-access
 
@@ -381,8 +392,8 @@ The old top-level `proxy` becomes `network.proxy`; `fetchContent.curl` becomes `
 because there is no per-call proxy parameter. `allowBrowserCookies` and
 `authFetch` are not migrated: put the needed token or cookie in an `auth.<name>.headers` entry
 instead. Old `search.provider` + `search.fallback` map to `search.providers`; old
-`documents.provider` / `pdf.provider` map to `documents.local`. Old `pdf` settings map to
-`documents`: `pdf.maxSizeMB` → `documents.maxMB`, `pdf.maxPages` → `documents.maxPages`,
+`documents.provider` / `pdf.provider` map to `documents.local`. The old `github` section maps to
+`repos`. Old `pdf` settings map to `documents`: `pdf.maxSizeMB` → `documents.maxMB`, `pdf.maxPages` → `documents.maxPages`,
 `pdf.command` → `documents.command`, and a string `pdf.ocr` becomes `documents.ocr.mode`. The
 `pdf` section itself is accepted as a legacy alias; new config should use `documents`. If both
 are present, `documents` wins. The old Datalab, Gemini, and self-hosted PDF endpoints are not
@@ -392,7 +403,7 @@ built in; use `documents.command` for a local CLI and `documents.ocr` for DeepSe
 
 - `src/platform/` — config, cache, auth headers, network transport, proxy, curl.
 - `src/search/` — search use case and provider adapters.
-- `src/fetch/` — URL use case, HTTP/HTML, fallback readers, GitHub.
+- `src/fetch/` — URL use case, HTTP/HTML, fallback readers, repository hosts.
 - `src/documents/` — format detection, local PDF, `documents.command`, OCR providers.
 - `src/shared/` — text and URL helpers.
 - `src/tool/` — output formatting for the Pi tools.
