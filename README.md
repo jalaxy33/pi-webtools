@@ -190,7 +190,8 @@ profile exists. A profile requires:
   A referenced variable that is unset is a config error, not an empty header.
 - `cache`: `"off"` (default) or `"session"`.
 
-Auth fetches require HTTPS, stay on the original origin, and skip Jina/Firecrawl. They are for pages
+Auth fetches require HTTPS, stay on the original origin, and skip Jina/Firecrawl. Authenticated
+PDFs are not sent to DeepSeek OCR either; use `pdf.command` for local extraction. They are for pages
 behind a login, not for browser automation. The plugin does not read Chromium cookie databases; put
 the value you need in `headers`, or use a browser tool for pages that require a real browser session.
 
@@ -204,7 +205,12 @@ can use a different tool when needed.
 
 - `auto`: run `pdf.command` when configured, then fall back to `unpdf`.
 - `unpdf`: local text extraction only.
-- `command`: run `pdf.command`; fail instead of falling back.
+- `command`: run `pdf.command`; fail instead of falling back to `unpdf`. The separate `pdf.ocr`
+  switch can still provide OCR.
+
+`pdf.ocr` is a separate optional switch for hosted OCR; it is described below.
+
+### PDF command
 
 `pdf.command` is an argv array. Each element supports these placeholders:
 
@@ -236,9 +242,43 @@ Examples:
 }
 ```
 
+### DeepSeek OCR
+
+For scanned PDFs, the optional [DeepSeek OCR backend](https://api-docs.deepseek.com/zh-cn/guides/ocr/)
+returns per-page text directly. It is not a chat completion: the plugin uploads the PDF to `POST /v1/tools/ocr`, gets text back, and never
+sends the document to a model for summarization. The response is not stored in Files API.
+
+```json
+{
+  "pdf": {
+    "provider": "auto",
+    "ocr": "fallback",
+    "ocrPurpose": "text_recognition",
+    "ocrTimeoutSeconds": 180
+  }
+}
+```
+
+- `ocr`: `"off"` (default), `"fallback"`, or `"always"`.
+  - `off`: never upload a PDF.
+  - `fallback`: upload only when local extraction produced no text (scanned PDFs).
+  - `always`: try OCR first for every PDF; local extraction remains the fallback.
+- `ocrPurpose`: `"text_recognition"` (default) returns plain page text and drops images.
+  `"rich_layout_recognition"` keeps layout markers such as `<｜ref｜>` and `<｜box｜>` with
+  coordinates; use it only when you need the positions.
+- `ocrTimeoutSeconds`: upload plus recognition budget, default 180.
+- Credentials: `DEEPSEEK_API_KEY` or `providers.deepseek.apiKey` (the same key as DeepSeek search).
+- Limits: the API accepts PDFs up to 100 MB and 1,000 pages; the plugin still caps the download at
+  `pdf.maxMB`. OCR processes the whole upload, and `pdf.maxPages` truncates the returned text.
+- Billing and privacy: the OCR API is billed per page (1.5 CNY per 1,000 pages at the time of
+  writing), and the PDF is uploaded to DeepSeek. Do not enable it for documents that must stay
+  local. Under `always`, a failed OCR call falls back to local extraction; under `fallback`, the final
+  error names the OCR failure.
+
 For OCRmyPDF or a hosted parser, point `pdf.command` at a small wrapper script. The plugin does not
-bundle an OCR engine and does not upload PDFs anywhere by default. If the text layer is empty, the
-tool returns the saved PDF path and a hint to run a local OCR/parser or read the pages as images.
+bundle an OCR engine. Without `pdf.command` or `pdf.ocr`, an empty text layer returns the saved PDF
+path and a hint to run a local OCR/parser or read the pages as images. No PDF is uploaded unless
+`pdf.ocr` is enabled.
 
 ## Files
 
@@ -279,7 +319,8 @@ rm -rf ~/.pi/agent/webtools-cache
 - Proxying is supported through `network.proxy`; authenticated fetches use static headers from
   `auth` profiles. The plugin does not read browser cookie databases and has no MCP server.
 - No curator, no AI summary, no `answer` or `extract` mode, no YouTube or local video, no GitHub
-  PR/issue rendering, and no bundled OCR engine. Scanned PDFs need `pdf.command`.
+  PR/issue rendering, and no bundled OCR engine. Scanned PDFs need `pdf.command` or the optional
+  DeepSeek OCR upload.
 - GitHub `tree` and `blob` URLs treat the first path segment after `tree`/`blob` as the ref. Branch
   names containing `/` need to be reached through the repository view instead.
 
@@ -302,8 +343,8 @@ The old top-level `proxy` becomes `network.proxy`; `fetchContent.curl` becomes `
 because there is no per-call proxy parameter. `allowBrowserCookies` and
 `authFetch` are not migrated: put the needed token or cookie in an `auth.<name>.headers` entry
 instead. `pdf.maxSizeMB` becomes `pdf.maxMB`, and `pdf.maxPages` keeps its name. The old Datalab,
-Gemini, and self-hosted PDF endpoints are not built in; point `pdf.command` at a local CLI or
-wrapper instead.
+Gemini, and self-hosted PDF endpoints are not built in; use `pdf.command` for a local CLI and
+`pdf.ocr: "fallback"` for DeepSeek's OCR endpoint.
 
 ## Development
 

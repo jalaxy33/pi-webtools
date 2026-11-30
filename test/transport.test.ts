@@ -28,3 +28,21 @@ test("SOCKS proxies use curl", () => {
 	config.network.proxy = "socks5://127.0.0.1:1080";
 	expect(shouldUseCurl(resolveProxy(new URL("https://example.com/"), config).proxy, config)).toBe(true);
 });
+
+test("uses environment proxies and honors NO_PROXY", () => {
+	const saved = { HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY };
+	process.env.HTTPS_PROXY = "http://127.0.0.1:7890";
+	process.env.NO_PROXY = "example.com";
+	try {
+		const config = defaults();
+		delete config.network.proxy;
+		expect(resolveProxy(new URL("https://other.com/"), config)).toEqual({ proxy: "http://127.0.0.1:7890/", source: "env" });
+		expect(resolveProxy(new URL("https://example.com/"), config).proxy).toBeNull();
+		expect(resolveProxy(new URL("https://docs.example.com/"), config).proxy).toBeNull();
+	} finally {
+		if (saved.HTTPS_PROXY === undefined) delete process.env.HTTPS_PROXY;
+		else process.env.HTTPS_PROXY = saved.HTTPS_PROXY;
+		if (saved.NO_PROXY === undefined) delete process.env.NO_PROXY;
+		else process.env.NO_PROXY = saved.NO_PROXY;
+	}
+});

@@ -8,7 +8,8 @@ export type PdfText = {
 };
 
 export async function extractPdfText(bytes: Uint8Array, maxPages: number): Promise<PdfText> {
-	const result = await extractText(bytes, { mergePages: false });
+	// pdf.js transfers the input buffer; keep the caller's bytes usable for a later OCR fallback.
+	const result = await extractText(new Uint8Array(bytes), { mergePages: false });
 	const pages = Array.isArray(result.text) ? result.text : [result.text];
 	const selected = pages.slice(0, maxPages);
 	const rendered = selected.flatMap((page, index) => {

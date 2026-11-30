@@ -5,6 +5,7 @@ import { pruneCache, writeCacheFile } from "./cache.ts";
 import { fetchGitHub, parseGitHubUrl } from "./github.ts";
 import { fetchRemote, isHtmlContentType, isImageContentType, isPdfBytes, isPdfResponse, isPublicHost, isTextContentType, imageExtension } from "./http.ts";
 import { extractPdfText, pdfTitle } from "./pdf.ts";
+import { recognizePdf } from "./deepseek-ocr.ts";
 import { runPdfCommand } from "./pdf-command.ts";
 import { fetchWithTransport } from "./transport.ts";
 import { extractReadable, titleFromText } from "./readable.ts";
@@ -118,15 +119,26 @@ async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, a
 		const sourcePath = saveCache ? await saveBytes(config, "pdf", url, response.bytes, "pdf") : undefined;
 		const errors: string[] = [];
 		let text = "";
+		// Authenticated content never goes to a hosted extractor, including OCR.
+		const allowOcr = !auth && config.pdf.ocr !== "off";
 
-		if (config.pdf.provider !== "unpdf" && config.pdf.command) {
+		if (allowOcr && config.pdf.ocr === "always") {
+			try {
+				text = (await recognizePdf(response.bytes, config, signal)).text;
+			} catch (error) {
+				if (signal?.aborted) return errorItem(url, "Aborted", response.status);
+				errors.push(`ocr: ${messageOf(error)}`);
+			}
+		}
+
+		if (!text && config.pdf.provider !== "unpdf" && config.pdf.command) {
 			try {
 				text = await runPdfCommand(response.bytes, config, config.pdf.maxPages, signal);
 			} catch (error) {
 				if (signal?.aborted) return errorItem(url, "Aborted", response.status);
 				errors.push(`command: ${messageOf(error)}`);
-				if (config.pdf.provider === "command") {
-					return pdfFailure(url, errors.join("; "), response.status, sourcePath, config);
+				if (config.pdf.provider === "command" && config.pdf.ocr === "off") {
+					return pdfFailure(url, errors.join("; "), response.status, sourcePath, config, auth);
 				}
 			}
 		}
@@ -141,9 +153,21 @@ async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, a
 			}
 		}
 
+		if (!text && allowOcr && config.pdf.ocr === "fallback") {
+			try {
+				text = (await recognizePdf(response.bytes, config, signal)).text;
+			} catch (error) {
+				if (signal?.aborted) return errorItem(url, "Aborted", response.status);
+				errors.push(`ocr: ${messageOf(error)}`);
+			}
+		}
+
+		if (!text && auth && config.pdf.ocr !== "off") {
+			errors.push("ocr: skipped for an authenticated fetch");
+		}
 		if (!text) {
 			const detail = errors.length > 0 ? ` (${errors.join("; ")})` : "";
-			return pdfFailure(url, `PDF has no extractable text layer${detail}`, response.status, sourcePath, config);
+			return pdfFailure(url, `PDF has no extractable text layer${detail}`, response.status, sourcePath, config, auth);
 		}
 
 		const cachePath = saveCache ? await saveText(config, "pdf", url, text, "md") : undefined;
@@ -335,12 +359,16 @@ function titleFromUrl(url: string): string {
 	}
 }
 
-function pdfFailure(url: string, error: string, status: number, sourcePath: string | undefined, config: Config): FetchItem {
+function pdfFailure(url: string, error: string, status: number, sourcePath: string | undefined, config: Config, auth?: AuthProfile): FetchItem {
 	const suffix = sourcePath
 		? ` PDF saved to ${sourcePath}. Use bash with a local OCR/parser (for example ocrmypdf, marker, or pdftotext), or read the PDF pages as images.`
-		: config.pdf.command
-			? " The PDF was not cached; check cache.dir or auth cache settings."
-			: " Configure pdf.command with a local OCR/parser for scanned documents.";
+		: auth && config.pdf.ocr !== "off"
+			? " Authenticated PDFs are not sent to OCR; use pdf.command for local extraction."
+			: config.pdf.command
+				? " The PDF was not cached; check cache.dir or auth cache settings."
+				: config.pdf.ocr !== "off"
+					? " Configure DEEPSEEK_API_KEY for OCR, or pdf.command for local extraction."
+					: " Configure pdf.command with a local OCR/parser for scanned documents.";
 	return { url, title: "", content: "", error: `${error}.${suffix}`, status, ...(sourcePath ? { sourcePath } : {}) };
 }
 

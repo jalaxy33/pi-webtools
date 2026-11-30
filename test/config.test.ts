@@ -30,6 +30,9 @@ test("parses network, auth, and pdf fields", async () => {
 			provider: "command",
 			command: ["pdftotext", "{input}", "{outputFile}"],
 			commandOutput: "file",
+			ocr: "fallback",
+			ocrPurpose: "rich_layout_recognition",
+			ocrTimeoutSeconds: 90,
 		},
 	}, async (path) => {
 		const config = loadConfig(path);
@@ -40,6 +43,9 @@ test("parses network, auth, and pdf fields", async () => {
 		expect(config.pdf.provider).toBe("command");
 		expect(config.pdf.maxPages).toBe(20);
 		expect(config.pdf.command).toEqual(["pdftotext", "{input}", "{outputFile}"]);
+		expect(config.pdf.ocr).toBe("fallback");
+		expect(config.pdf.ocrPurpose).toBe("rich_layout_recognition");
+		expect(config.pdf.ocrTimeoutSeconds).toBe(90);
 	});
 	delete process.env.PI_WEBTOOLS_TEST_TOKEN;
 });
@@ -56,4 +62,35 @@ test("rejects an auth header that expands to nothing", async () => {
 	}, async (path) => {
 		expect(() => loadConfig(path)).toThrow(/empty value/);
 	});
+});
+
+test("rejects invalid PDF OCR settings", async () => {
+	await withConfig({ pdf: { ocr: "sometimes" } }, async (path) => {
+		expect(() => loadConfig(path)).toThrow(/pdf.ocr/);
+	});
+	await withConfig({ pdf: { ocrPurpose: "unknown" } }, async (path) => {
+		expect(() => loadConfig(path)).toThrow(/pdf.ocrPurpose/);
+	});
+});
+
+test("rejects invalid network and PDF settings", async () => {
+	for (const value of [
+		{ network: { proxy: "ftp://127.0.0.1:21" } },
+		{ network: { transport: "magic" } },
+		{ pdf: { provider: "magic" } },
+		{ pdf: { provider: "command" } },
+		{ pdf: { commandOutput: "magic" } },
+	]) {
+		await withConfig(value, async (path) => {
+			expect(() => loadConfig(path)).toThrow();
+		});
+	}
+});
+
+test("rejects invalid or all-address SSRF ranges", async () => {
+	for (const range of ["not-a-range", "0.0.0.0/0", "::/0"]) {
+		await withConfig({ ssrf: { allowRanges: [range] } }, async (path) => {
+			expect(() => loadConfig(path)).toThrow(/ssrf.allowRanges/);
+		});
+	}
 });

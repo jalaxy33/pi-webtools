@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import ipaddr from "ipaddr.js";
 import type { Exposure } from "./types.ts";
 
 export const DEFAULT_USER_AGENT =
@@ -39,6 +40,8 @@ export type AuthProfile = {
 
 export type PdfProvider = "auto" | "unpdf" | "command";
 export type PdfCommandOutput = "auto" | "stdout" | "file" | "dir";
+export type PdfOcrMode = "off" | "fallback" | "always";
+export type PdfOcrPurpose = "text_recognition" | "rich_layout_recognition";
 
 export type Config = {
 	exposure: Exposure;
@@ -70,6 +73,9 @@ export type Config = {
 		command?: string[];
 		commandOutput: PdfCommandOutput;
 		commandTimeoutSeconds: number;
+		ocr: PdfOcrMode;
+		ocrPurpose: PdfOcrPurpose;
+		ocrTimeoutSeconds: number;
 	};
 	network: {
 		proxy?: string;
@@ -169,6 +175,9 @@ export function defaults(): Config {
 			provider: "auto",
 			commandOutput: "auto",
 			commandTimeoutSeconds: 120,
+			ocr: "off",
+			ocrPurpose: "text_recognition",
+			ocrTimeoutSeconds: 180,
 		},
 		network: {
 			noProxy: [],
@@ -297,6 +306,19 @@ function parseConfig(raw: Record<string, unknown>): Config {
 			config.pdf.commandOutput = pdf.commandOutput;
 		}
 		if (pdf.commandTimeoutSeconds !== undefined) config.pdf.commandTimeoutSeconds = integer(pdf.commandTimeoutSeconds, "pdf.commandTimeoutSeconds", 1, 600);
+		if (pdf.ocr !== undefined) {
+			if (pdf.ocr !== "off" && pdf.ocr !== "fallback" && pdf.ocr !== "always") {
+				throw new ConfigError('pdf.ocr must be "off", "fallback", or "always"');
+			}
+			config.pdf.ocr = pdf.ocr;
+		}
+		if (pdf.ocrPurpose !== undefined) {
+			if (pdf.ocrPurpose !== "text_recognition" && pdf.ocrPurpose !== "rich_layout_recognition") {
+				throw new ConfigError('pdf.ocrPurpose must be "text_recognition" or "rich_layout_recognition"');
+			}
+			config.pdf.ocrPurpose = pdf.ocrPurpose;
+		}
+		if (pdf.ocrTimeoutSeconds !== undefined) config.pdf.ocrTimeoutSeconds = integer(pdf.ocrTimeoutSeconds, "pdf.ocrTimeoutSeconds", 1, 300);
 		if (config.pdf.provider === "command" && !config.pdf.command) {
 			throw new ConfigError('pdf.provider "command" requires pdf.command');
 		}
@@ -318,7 +340,16 @@ function parseConfig(raw: Record<string, unknown>): Config {
 			if (!Array.isArray(ssrf.allowRanges) || ssrf.allowRanges.some((value) => typeof value !== "string")) {
 				throw new ConfigError("ssrf.allowRanges must be an array of CIDR strings");
 			}
-			config.ssrf.allowRanges = ssrf.allowRanges as string[];
+			for (const range of ssrf.allowRanges as string[]) {
+				const value = range.trim();
+				if (value === "0.0.0.0/0" || value === "::/0") {
+					throw new ConfigError("ssrf.allowRanges must not contain 0.0.0.0/0 or ::/0");
+				}
+				if (!ipaddr.isValidCIDR(value) && !ipaddr.isValid(value)) {
+					throw new ConfigError(`ssrf.allowRanges contains an invalid CIDR: ${JSON.stringify(range)}`);
+				}
+			}
+			config.ssrf.allowRanges = (ssrf.allowRanges as string[]).map((range) => range.trim());
 		}
 		if (ssrf.trustProxyDns !== undefined) config.ssrf.trustProxyDns = boolean(ssrf.trustProxyDns, "ssrf.trustProxyDns");
 	}

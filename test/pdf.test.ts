@@ -1,0 +1,18 @@
+import { expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { extractPdfText, pdfTitle } from "../src/pdf.ts";
+
+test("extracts page markers and leaves the caller's bytes usable", async () => {
+	const bytes = await readFile(join(import.meta.dir, "fixtures", "sample.pdf"));
+	const result = await extractPdfText(bytes, 10);
+	expect(result.text).toStartWith("<!-- Page 1 -->");
+	expect(result.text).toContain("Sample PDF");
+	expect(result.totalPages).toBeGreaterThan(0);
+	// pdf.js transfers the buffer it receives; the fallback OCR path needs the original.
+	expect(bytes.byteLength).toBeGreaterThan(0);
+});
+
+test("derives a title from the first text line", () => {
+	expect(pdfTitle("<!-- Page 1 -->\n\n# Sample PDF\n\nbody", "https://example.com/file.pdf")).toBe("Sample PDF");
+});

@@ -70,7 +70,13 @@ export async function fetchWithTransport(
 		dispatcher = dispatcherFor(proxy, () => new ProxyAgent({ uri: proxy }));
 	}
 
-	return await undiciFetch(url, { ...init, ...(dispatcher ? { dispatcher } : {}) } as Parameters<typeof undiciFetch>[1]) as unknown as Response;
+	try {
+		return await undiciFetch(url, { ...init, ...(dispatcher ? { dispatcher } : {}) } as Parameters<typeof undiciFetch>[1]) as unknown as Response;
+	} catch (error) {
+		if (!proxy) throw error;
+		const message = error instanceof Error ? error.message : String(error);
+		throw new Error(message.split(proxy).join(redactProxy(proxy)));
+	}
 }
 
 function dispatcherFor(proxy: string, create: () => Dispatcher): Dispatcher {
@@ -236,7 +242,8 @@ async function curlFetch(
 					return reject(new Error(`Response too large (over ${Math.round(options.maxBytes / 1024 / 1024)}MB)`));
 				}
 				if (code !== 0) {
-					return reject(new Error(`${command} exited with code ${code ?? "unknown"}${options.proxy ? ` via ${redactProxy(options.proxy)}` : ""}${stderr.trim() ? `: ${stderr.trim()}` : ""}`));
+					const safeStderr = options.proxy ? stderr.split(options.proxy).join(redactProxy(options.proxy)) : stderr;
+					return reject(new Error(`${command} exited with code ${code ?? "unknown"}${options.proxy ? ` via ${redactProxy(options.proxy)}` : ""}${safeStderr.trim() ? `: ${safeStderr.trim()}` : ""}`));
 				}
 				resolve(out);
 			});
