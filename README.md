@@ -123,7 +123,7 @@ with `$NAME` or `${NAME}`.
     "enabled": true,
     "maxMB": 20,
     "maxPages": 100,
-    "provider": "auto",
+    "local": "auto",
     "images": "save"
   },
   "cache": {
@@ -273,7 +273,7 @@ Examples:
 
 For XLS/XLSX, EPUB, MOBI, or a hosted parser, point `documents.command` at a small wrapper script
 that calls LibreOffice, Calibre, or another converter. The plugin does not bundle those tools.
-A failed command falls back to `unpdf` only for PDFs under `provider: "auto"`.
+A failed command falls back to `unpdf` only for PDFs under `local: "auto"`.
 
 ### DeepSeek OCR
 
@@ -285,7 +285,7 @@ sends the document to a model for summarization. The response is not stored in F
 ```json
 {
   "documents": {
-    "provider": "auto",
+    "local": "auto",
     "ocr": {
       "provider": "deepseek",
       "mode": "fallback",
