@@ -1,6 +1,6 @@
 # pi-webtools
 
-Web search and page/document fetching for Pi. Two tools, no curator, no AI summaries, no video.
+Web search and page/document fetching for Pi. 
 
 `web_search` returns raw titles, URLs, and snippets. `fetch_content` returns the source as
 Markdown or raw text, and handles web pages, PDFs, Word/PowerPoint/Excel files, EPUB/MOBI,
@@ -135,7 +135,7 @@ with `$NAME` or `${NAME}`.
     "images": "save"
   },
   "cache": {
-    "dir": "~/.pi/agent/webtools-cache",
+    "dir": "$HOME/.pi/agent/webtools-cache",
     "ttlHours": 24,
     "repoTtlDays": 7
   },

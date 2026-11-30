@@ -39,7 +39,8 @@
     "url": "https://github.com/jalaxy33/pi-webtools/issues"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "pi": {
     "extensions": [
@@ -51,7 +52,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "prepublishOnly": "bun run typecheck && bun test"
   },
   "dependencies": {
     "defuddle": "^0.19.3",
