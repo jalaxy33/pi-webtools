@@ -1,7 +1,7 @@
 {
   "name": "@jalaxy33/pi-webtools",
   "version": "0.1.0",
-  "description": "Web search and page, PDF, and GitHub repo fetching for Pi. Two tools, no curator, no video, optional proxy, auth headers, and DeepSeek OCR.",
+  "description": "Web search and page, document, and GitHub repo fetching for Pi. Two tools, no curator, no video, optional proxy, auth headers, and DeepSeek OCR.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -19,7 +19,13 @@
     "web-search",
     "fetch",
     "github",
-    "pdf"
+    "pdf",
+    "documents",
+    "docx",
+    "pptx",
+    "xlsx",
+    "epub",
+    "ocr"
   ],
   "repository": {
     "type": "git",

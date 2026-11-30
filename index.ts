@@ -111,10 +111,10 @@ export default function webtools(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "fetch_content",
 		label: "Fetch Content",
-		description: "Fetch URLs as Markdown or raw text. Handles web pages, PDFs, images, and GitHub repositories; auth profiles add headers.",
+		description: "Fetch URLs as Markdown or raw text. Handles web pages, documents, images, and GitHub repositories; auth profiles add headers.",
 		promptSnippet: "Fetch a URL, PDF, image, or GitHub repository",
 		promptGuidelines: [
-			"Use fetch_content to read a URL, GitHub repository, or PDF before answering from memory; it returns the source, not a summary.",
+			"Use fetch_content to read a URL, GitHub repository, or document before answering from memory; it returns the source, not a summary.",
 		],
 		parameters: Type.Object({
 			url: Type.Optional(Type.String({ description: "URL or GitHub repository URL" })),

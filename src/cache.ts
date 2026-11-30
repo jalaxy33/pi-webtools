@@ -17,11 +17,11 @@ export function cacheKey(value: string): string {
 	return createHash("sha256").update(value).digest("hex");
 }
 
-export function cacheFilePath(config: Config, kind: "pages" | "pdf" | "images", key: string, extension: string): string {
+export function cacheFilePath(config: Config, kind: "pages" | "documents" | "images", key: string, extension: string): string {
 	return join(cacheRoot(config), kind, `${cacheKey(key)}.${extension}`);
 }
 
-export async function writeCacheFile(config: Config, kind: "pages" | "pdf" | "images", key: string, data: string | Uint8Array, extension: string): Promise<string> {
+export async function writeCacheFile(config: Config, kind: "pages" | "documents" | "images", key: string, data: string | Uint8Array, extension: string): Promise<string> {
 	const target = cacheFilePath(config, kind, key, extension);
 	await ensureDir(dirname(target));
 	const temp = join(dirname(target), `.${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
@@ -52,7 +52,7 @@ export async function pruneCache(config: Config): Promise<void> {
 	const fileCutoff = Date.now() - config.cache.ttlHours * 3_600_000;
 	const repoCutoff = Date.now() - config.cache.repoTtlDays * 86_400_000;
 
-	for (const kind of ["pages", "pdf", "images"] as const) {
+	for (const kind of ["pages", "documents", "images"] as const) {
 		const dir = join(root, kind);
 		let names: string[];
 		try {
@@ -65,7 +65,7 @@ export async function pruneCache(config: Config): Promise<void> {
 			try {
 				const info = await stat(path);
 				if (info.isFile() && info.mtimeMs < fileCutoff) await unlink(path);
-				else if (info.isDirectory() && kind === "pdf" && name.startsWith(".cmd-") && info.mtimeMs < fileCutoff) {
+				else if (info.isDirectory() && kind === "documents" && name.startsWith(".cmd-") && info.mtimeMs < fileCutoff) {
 					await rm(path, { recursive: true, force: true });
 				}
 			} catch {

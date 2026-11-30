@@ -1,15 +1,18 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import type { Config } from "./config.ts";
 import { cacheRoot, ensureDir } from "./cache.ts";
+import type { OcrInput } from "./deepseek-ocr.ts";
 
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
 const MAX_OUTPUT_FILE_BYTES = 10 * 1024 * 1024;
 
 /**
- * Runs pdf.command with a small, stable contract:
- * - {input}: the PDF file
+ * Runs documents.command with a small, stable contract:
+ * - {input}: the downloaded file
+ * - {filename}: its original filename
+ * - {mime}: its content type
  * - {outputDir}: an empty directory for outputs
  * - {outputFile}: the preferred Markdown output path
  * - {maxPages}: the configured page limit
@@ -17,48 +20,82 @@ const MAX_OUTPUT_FILE_BYTES = 10 * 1024 * 1024;
  * The command may print Markdown to stdout, write {outputFile}, or put .md/.txt
  * files under {outputDir}. It runs without a shell.
  */
-export async function runPdfCommand(bytes: Uint8Array, config: Config, maxPages: number, signal?: AbortSignal): Promise<string> {
-	const command = config.pdf.command;
-	if (!command || command.length === 0) throw new Error("pdf.command is not configured");
-	const base = join(cacheRoot(config), "pdf");
+export async function runDocumentCommand(input: OcrInput, config: Config, signal?: AbortSignal): Promise<string> {
+	const command = config.documents.command;
+	if (!command || command.length === 0) throw new Error("documents.command is not configured");
+	const base = join(cacheRoot(config), "documents");
 	await ensureDir(base);
 	const dir = await mkdtemp(join(base, ".cmd-"));
-	const input = join(dir, "input.pdf");
+	const extension = safeExtension(input.filename, input.mimeType);
+	const inputPath = join(dir, `input${extension}`);
 	const outputDir = join(dir, "out");
 	const outputFile = join(outputDir, "output.md");
 	try {
-		await writeFile(input, bytes, { mode: 0o600 });
+		await writeFile(inputPath, input.bytes, { mode: 0o600 });
 		await ensureDir(outputDir);
-		const args = command.slice(1).map((arg) => substitute(arg, { input, outputDir, outputFile, maxPages }));
+		const vars = {
+			input: inputPath,
+			filename: input.filename,
+			mime: input.mimeType,
+			outputDir,
+			outputFile,
+			maxPages: config.documents.maxPages,
+		};
+		const args = command.slice(1).map((arg) => substitute(arg, vars));
 		const env = {
 			...process.env,
-			PDF_INPUT: input,
+			DOCUMENT_INPUT: inputPath,
+			DOCUMENT_FILENAME: input.filename,
+			DOCUMENT_MIME: input.mimeType,
+			DOCUMENT_OUTPUT_DIR: outputDir,
+			DOCUMENT_OUTPUT_FILE: outputFile,
+			DOCUMENT_MAX_PAGES: String(config.documents.maxPages),
+			// Keep the old names so existing wrapper scripts still work.
+			PDF_INPUT: inputPath,
 			PDF_OUTPUT_DIR: outputDir,
 			PDF_OUTPUT_FILE: outputFile,
-			PDF_MAX_PAGES: String(maxPages),
+			PDF_MAX_PAGES: String(config.documents.maxPages),
 		};
-		const timeout = AbortSignal.timeout(config.pdf.commandTimeoutSeconds * 1000);
+		const timeout = AbortSignal.timeout(config.documents.commandTimeoutSeconds * 1000);
 		const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 		const result = await spawnCommand(command[0]!, args, outputDir, env, combined);
-		if (result.signalAborted) throw new Error("pdf.command was aborted");
+		if (result.signalAborted) throw new Error("documents.command was aborted");
 		if (result.code !== 0) {
 			const detail = result.stderr.trim() || `exit code ${result.code ?? "unknown"}`;
-			throw new Error(`pdf.command failed: ${detail.slice(0, 500)}`);
+			throw new Error(`documents.command failed: ${detail.slice(0, 500)}`);
 		}
-		const output = await discoverOutput(result.stdout, outputFile, outputDir, config.pdf.commandOutput);
-		if (!output.trim()) throw new Error("pdf.command produced no output");
+		const output = await discoverOutput(result.stdout, outputFile, outputDir, config.documents.commandOutput);
+		if (!output.trim()) throw new Error("documents.command produced no output");
 		return output;
 	} finally {
 		await rm(dir, { recursive: true, force: true }).catch(() => {});
 	}
 }
 
-function substitute(value: string, vars: { input: string; outputDir: string; outputFile: string; maxPages: number }): string {
+function substitute(value: string, vars: { input: string; filename: string; mime: string; outputDir: string; outputFile: string; maxPages: number }): string {
 	return value
 		.replaceAll("{input}", vars.input)
+		.replaceAll("{filename}", vars.filename)
+		.replaceAll("{mime}", vars.mime)
 		.replaceAll("{outputDir}", vars.outputDir)
 		.replaceAll("{outputFile}", vars.outputFile)
 		.replaceAll("{maxPages}", String(vars.maxPages));
+}
+
+function safeExtension(filename: string, mimeType: string): string {
+	const extension = extname(filename).toLowerCase();
+	if (/^\.[a-z0-9]{1,8}$/.test(extension)) return extension;
+	if (mimeType === "application/pdf") return ".pdf";
+	if (mimeType === "application/msword") return ".doc";
+	if (mimeType.includes("wordprocessingml")) return ".docx";
+	if (mimeType === "application/vnd.ms-powerpoint") return ".ppt";
+	if (mimeType.includes("presentationml")) return ".pptx";
+	if (mimeType === "application/vnd.ms-excel") return ".xls";
+	if (mimeType.includes("spreadsheetml")) return ".xlsx";
+	if (mimeType === "application/epub+zip") return ".epub";
+	if (mimeType === "application/x-mobipocket-ebook" || mimeType === "application/x-mobipocket") return ".mobi";
+	if (mimeType.startsWith("image/")) return `.${mimeType.split("/")[1]!.replace("jpeg", "jpg")}`;
+	return ".bin";
 }
 
 function spawnCommand(
@@ -73,7 +110,6 @@ function spawnCommand(
 		let stdout = "";
 		let stderr = "";
 		let stdoutBytes = 0;
-		let timedOut = false;
 		child.stdout?.on("data", (chunk: Buffer) => {
 			stdoutBytes += chunk.byteLength;
 			if (stdoutBytes <= MAX_STDOUT_BYTES) stdout += chunk.toString("utf8");
@@ -83,7 +119,7 @@ function spawnCommand(
 		});
 		child.once("error", (error: NodeJS.ErrnoException) => {
 			if (error.code === "ENOENT") {
-				reject(new Error(`pdf.command not found: ${command}`));
+				reject(new Error(`documents.command not found: ${command}`));
 				return;
 			}
 			if (error.name === "AbortError") {
@@ -93,17 +129,16 @@ function spawnCommand(
 			reject(error);
 		});
 		child.once("close", (code) => {
-			timedOut = signal.aborted;
-			resolve({ code, stdout, stderr, signalAborted: timedOut });
+			resolve({ code, stdout, stderr, signalAborted: signal.aborted });
 		});
 	});
 }
 
-async function discoverOutput(stdout: string, outputFile: string, outputDir: string, mode: Config["pdf"]["commandOutput"]): Promise<string> {
+async function discoverOutput(stdout: string, outputFile: string, outputDir: string, mode: Config["documents"]["commandOutput"]): Promise<string> {
 	if (mode === "stdout") return stdout;
 	if (mode === "file") return readOutputFile(outputFile);
 	if (mode === "dir") return readLargestOutput(outputDir);
-	const file = await readOutputFile(outputFile).catch(() => "");
+	const file = await readOutputFile(outputFile);
 	if (file.trim()) return file;
 	const directory = await readLargestOutput(outputDir);
 	if (directory.trim()) return directory;
@@ -123,7 +158,7 @@ async function readOutputFile(path: string): Promise<string> {
 async function readLargestOutput(dir: string): Promise<string> {
 	let best: { path: string; size: number } | null = null;
 	await walk(dir, (path, size) => {
-		if (!/\.(?:md|markdown|txt)$/i.test(path)) return;
+		if (!/\.(?:md|markdown|txt|csv|tsv)$/i.test(path)) return;
 		if (!best || size > best.size) best = { path, size };
 	});
 	if (!best) return "";

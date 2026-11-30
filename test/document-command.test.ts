@@ -1,0 +1,22 @@
+import { expect, test } from "bun:test";
+import { defaults } from "../src/config.ts";
+import { runDocumentCommand } from "../src/document-command.ts";
+
+test("runs documents.command and reads the output file", async () => {
+	const config = defaults();
+	config.cache.dir = "/tmp/pi-webtools-test-cache";
+	config.documents.command = [
+		process.execPath,
+		"-e",
+		"require('fs').writeFileSync(process.env.PDF_OUTPUT_FILE, '# extracted\\n')",
+	];
+	const output = await runDocumentCommand({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config);
+	expect(output).toBe("# extracted\n");
+});
+
+test("fails when the command produces no output", async () => {
+	const config = defaults();
+	config.cache.dir = "/tmp/pi-webtools-test-cache";
+	config.documents.command = [process.execPath, "-e", "process.exit(0)"];
+	await expect(runDocumentCommand({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config)).rejects.toThrow(/no output/);
+});

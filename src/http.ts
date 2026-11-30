@@ -157,26 +157,6 @@ export function isHtmlContentType(mimeType: string): boolean {
 	return mimeType === "text/html" || mimeType === "application/xhtml+xml";
 }
 
-export function isImageContentType(mimeType: string): boolean {
-	return mimeType === "image/png" || mimeType === "image/jpeg" || mimeType === "image/gif" || mimeType === "image/webp";
-}
-
-export function isPdfResponse(url: string, contentType: string, mimeType: string): boolean {
-	if (mimeType === "application/pdf") return true;
-	return /\.pdf(?:$|[?#])/i.test(url) && !contentType.includes("text/");
-}
-
-export function isPdfBytes(bytes: Uint8Array): boolean {
-	return bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
-}
-
-export function imageExtension(mimeType: string): string {
-	if (mimeType === "image/jpeg") return "jpg";
-	if (mimeType === "image/gif") return "gif";
-	if (mimeType === "image/webp") return "webp";
-	return "png";
-}
-
 async function resolveHost(hostname: string): Promise<Array<ipaddr.IPv4 | ipaddr.IPv6>> {
 	if (ipaddr.isValid(hostname)) return [ipaddr.parse(hostname)];
 	let addresses;

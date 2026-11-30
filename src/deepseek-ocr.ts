@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { providerConfig, type Config } from "./config.ts";
 import { fetchWithTransport } from "./transport.ts";
 
+export type OcrInput = {
+	bytes: Uint8Array;
+	mimeType: string;
+	filename: string;
+};
+
 export type OcrResult = {
 	text: string;
 	pages: number;
@@ -12,12 +18,15 @@ export type OcrResult = {
  * file in Files API and does not call a chat model. The purpose field must come
  * before the file field in the multipart body.
  */
-export async function recognizePdf(bytes: Uint8Array, config: Config, signal?: AbortSignal): Promise<OcrResult> {
+export async function recognizeDocument(input: OcrInput, config: Config, signal?: AbortSignal): Promise<OcrResult> {
+	if (config.documents.ocr.provider !== "deepseek") {
+		throw new Error(`Unsupported OCR provider: ${config.documents.ocr.provider}`);
+	}
 	const { apiKey, baseUrl } = providerConfig(config, "deepseek");
-	if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not configured for PDF OCR");
+	if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not configured for document OCR");
 	const boundary = `----pi-webtools-${randomUUID()}`;
-	const body = multipartBody(boundary, config.pdf.ocrPurpose, bytes);
-	const timeout = AbortSignal.timeout(config.pdf.ocrTimeoutSeconds * 1000);
+	const body = multipartBody(boundary, config.documents.ocr.purpose, input);
+	const timeout = AbortSignal.timeout(config.documents.ocr.timeoutSeconds * 1000);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
 	const response = await fetchWithTransport(`${baseUrl}/v1/tools/ocr`, {
@@ -52,7 +61,7 @@ export async function recognizePdf(bytes: Uint8Array, config: Config, signal?: A
 
 	const totalPages = typeof data.page_count === "number" && Number.isFinite(data.page_count) ? data.page_count : data.pages.length;
 	const rendered: string[] = [];
-	for (const [position, entry] of data.pages.slice(0, config.pdf.maxPages).entries()) {
+	for (const [position, entry] of data.pages.slice(0, config.documents.maxPages).entries()) {
 		if (!isObject(entry)) continue;
 		const text = typeof entry.text === "string" ? entry.text.trim() : "";
 		if (!text) continue;
@@ -61,22 +70,28 @@ export async function recognizePdf(bytes: Uint8Array, config: Config, signal?: A
 		rendered.push(`<!-- Page ${index + 1} -->\n\n${text}${truncated}`);
 	}
 	if (rendered.length === 0) throw new Error("DeepSeek OCR returned no text");
-	const text = rendered.join("\n\n") + (totalPages > config.pdf.maxPages ? `\n\n[OCR extracted pages 1-${config.pdf.maxPages} of ${totalPages}.]` : "");
+	const text = rendered.join("\n\n") + (totalPages > config.documents.maxPages ? `\n\n[OCR extracted pages 1-${config.documents.maxPages} of ${totalPages}.]` : "");
 	return { text, pages: totalPages };
 }
 
-function multipartBody(boundary: string, purpose: string, bytes: Uint8Array): Buffer {
+function multipartBody(boundary: string, purpose: string, input: OcrInput): Buffer {
+	const filename = sanitizeFilename(input.filename);
 	const head = Buffer.from(
 		`--${boundary}\r\n` +
 		`Content-Disposition: form-data; name="purpose"\r\n\r\n` +
 		`${purpose}\r\n` +
 		`--${boundary}\r\n` +
-		`Content-Disposition: form-data; name="file"; filename="document.pdf"\r\n` +
-		`Content-Type: application/pdf\r\n\r\n`,
+		`Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
+		`Content-Type: ${input.mimeType}\r\n\r\n`,
 		"utf8",
 	);
 	const tail = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
-	return Buffer.concat([head, Buffer.from(bytes), tail]);
+	return Buffer.concat([head, Buffer.from(input.bytes), tail]);
+}
+
+function sanitizeFilename(value: string): string {
+	const name = value.split(/[\\/]/).pop()?.replace(/["\r\n]/g, "").trim();
+	return name || "document";
 }
 
 function redact(text: string, secret: string): string {

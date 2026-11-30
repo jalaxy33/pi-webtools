@@ -3,10 +3,9 @@ import { assertAuthUrl, authHeaders, resolveAuthProfile } from "./auth.ts";
 import { providerConfig } from "./config.ts";
 import { pruneCache, writeCacheFile } from "./cache.ts";
 import { fetchGitHub, parseGitHubUrl } from "./github.ts";
-import { fetchRemote, isHtmlContentType, isImageContentType, isPdfBytes, isPdfResponse, isPublicHost, isTextContentType, imageExtension } from "./http.ts";
-import { extractPdfText, pdfTitle } from "./pdf.ts";
-import { recognizePdf } from "./deepseek-ocr.ts";
-import { runPdfCommand } from "./pdf-command.ts";
+import { fetchRemote, isHtmlContentType, isPublicHost, isTextContentType } from "./http.ts";
+import { detectDocument, documentTitle, extractDocument, type DetectedDocument } from "./documents.ts";
+import { recognizeDocument } from "./deepseek-ocr.ts";
 import { fetchWithTransport } from "./transport.ts";
 import { extractReadable, titleFromText } from "./readable.ts";
 import type { FetchItem, FetchMode } from "./types.ts";
@@ -49,10 +48,11 @@ export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, 
 async function fetchRaw(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
 	try {
 		const response = await fetchRemote(url, config, { signal, headers: authHeaders(auth), sameOrigin: Boolean(auth) });
-		if (isPdfResponse(response.url, response.contentType, response.mimeType) || isPdfBytes(response.bytes)) {
-			return errorItem(url, "PDFs are binary; use readable mode to extract their text", response.status);
+		const detected = detectDocument(response.url || url, response.mimeType, response.bytes);
+		if (detected) {
+			return errorItem(url, "Binary documents need readable mode; raw mode returns textual HTTP bodies only", response.status);
 		}
-		if (!isTextContentType(response.mimeType)) {
+		if (!isTextContentType(response.mimeType) && !isTextExtension(url)) {
 			return errorItem(url, `Unsupported content type in raw mode: ${response.mimeType || "unknown"}`, response.status);
 		}
 		const prefix = response.status >= 400 ? `HTTP ${response.status}\n\n` : "";
@@ -96,13 +96,12 @@ async function fetchReadable(url: string, config: Config, signal?: AbortSignal, 
 
 	const fallback = await tryFallbacks(url, config, signal, failures);
 	if (fallback) return fallback;
-
 	if (primary) return primary;
 	return errorItem(url, failures.length > 0 ? failures.join("; ") : "Could not fetch the URL");
 }
 
 async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
-	const maxBytes = Math.max(config.fetch.maxBytes, config.pdf.enabled ? config.pdf.maxMB * 1024 * 1024 : 0);
+	const maxBytes = Math.max(config.fetch.maxBytes, config.documents.enabled ? config.documents.maxMB * 1024 * 1024 : 0);
 	const response = await fetchRemote(url, config, {
 		signal,
 		maxBytes,
@@ -110,103 +109,23 @@ async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, a
 		sameOrigin: Boolean(auth),
 	});
 	const saveCache = !auth || auth.cache === "session";
-	if (response.status >= 400) {
-		return errorItem(url, `HTTP ${response.status}`, response.status);
+	if (response.status >= 400) return errorItem(url, `HTTP ${response.status}`, response.status);
+
+	const detected = detectDocument(response.url || url, response.mimeType, response.bytes);
+	if (detected) {
+		if (!config.documents.enabled) return errorItem(url, "Document extraction is disabled by documents.enabled", response.status);
+		if (detected.kind === "image") return fetchImage(url, response, detected, config, signal, auth, saveCache);
+		return fetchDocument(url, response, detected, config, signal, auth, saveCache);
 	}
 
-	if (isPdfResponse(response.url, response.contentType, response.mimeType) || isPdfBytes(response.bytes)) {
-		if (!config.pdf.enabled) return errorItem(url, "PDF extraction is disabled by pdf.enabled", response.status);
-		const sourcePath = saveCache ? await saveBytes(config, "pdf", url, response.bytes, "pdf") : undefined;
-		const errors: string[] = [];
-		let text = "";
-		// Authenticated content never goes to a hosted extractor, including OCR.
-		const allowOcr = !auth && config.pdf.ocr !== "off";
-
-		if (allowOcr && config.pdf.ocr === "always") {
-			try {
-				text = (await recognizePdf(response.bytes, config, signal)).text;
-			} catch (error) {
-				if (signal?.aborted) return errorItem(url, "Aborted", response.status);
-				errors.push(`ocr: ${messageOf(error)}`);
-			}
-		}
-
-		if (!text && config.pdf.provider !== "unpdf" && config.pdf.command) {
-			try {
-				text = await runPdfCommand(response.bytes, config, config.pdf.maxPages, signal);
-			} catch (error) {
-				if (signal?.aborted) return errorItem(url, "Aborted", response.status);
-				errors.push(`command: ${messageOf(error)}`);
-				if (config.pdf.provider === "command" && config.pdf.ocr === "off") {
-					return pdfFailure(url, errors.join("; "), response.status, sourcePath, config, auth);
-				}
-			}
-		}
-
-		if (!text && config.pdf.provider !== "command") {
-			try {
-				const pdf = await extractPdfText(response.bytes, config.pdf.maxPages);
-				text = pdf.text;
-				if (text && pdf.truncated) text += `\n\n[Extracted pages 1-${pdf.pages} of ${pdf.totalPages}.]`;
-			} catch (error) {
-				errors.push(`unpdf: ${messageOf(error)}`);
-			}
-		}
-
-		if (!text && allowOcr && config.pdf.ocr === "fallback") {
-			try {
-				text = (await recognizePdf(response.bytes, config, signal)).text;
-			} catch (error) {
-				if (signal?.aborted) return errorItem(url, "Aborted", response.status);
-				errors.push(`ocr: ${messageOf(error)}`);
-			}
-		}
-
-		if (!text && auth && config.pdf.ocr !== "off") {
-			errors.push("ocr: skipped for an authenticated fetch");
-		}
-		if (!text) {
-			const detail = errors.length > 0 ? ` (${errors.join("; ")})` : "";
-			return pdfFailure(url, `PDF has no extractable text layer${detail}`, response.status, sourcePath, config, auth);
-		}
-
-		const cachePath = saveCache ? await saveText(config, "pdf", url, text, "md") : undefined;
-		return {
-			url,
-			title: pdfTitle(text, url),
-			content: text,
-			error: null,
-			mimeType: response.mimeType,
-			status: response.status,
-			...(cachePath ? { cachePath } : {}),
-			...(sourcePath ? { sourcePath } : {}),
-		};
-	}
-
-	if (isImageContentType(response.mimeType)) {
-		const cachePath = saveCache ? await saveBytes(config, "images", url, response.bytes, imageExtension(response.mimeType)) : undefined;
-		if (!cachePath) return errorItem(url, auth ? "Authenticated image fetches need auth cache session" : "Could not save the image to the cache", response.status);
-		return {
-			url,
-			title: titleFromUrl(url),
-			content: `Image saved to ${cachePath} (${response.mimeType}, ${response.bytes.byteLength} bytes). Use the read tool on the path to view it.`,
-			error: null,
-			mimeType: response.mimeType,
-			status: response.status,
-			cachePath,
-		};
-	}
-
-	if (isHtmlContentType(response.mimeType)) {
+	if (isHtmlContentType(response.mimeType) || isHtmlExtension(url)) {
 		let readable;
 		try {
 			readable = await extractReadable(response.text, response.url || url);
 		} catch (error) {
 			return errorItem(url, `Could not extract readable content: ${messageOf(error)}`, response.status);
 		}
-		if (!readable.content) {
-			return errorItem(url, "Could not extract readable content from the page", response.status);
-		}
+		if (!readable.content) return errorItem(url, "Could not extract readable content from the page", response.status);
 		const cachePath = saveCache ? await saveText(config, "pages", url, readable.content, "md") : undefined;
 		return {
 			url,
@@ -219,7 +138,7 @@ async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, a
 		};
 	}
 
-	if (isTextContentType(response.mimeType)) {
+	if (isTextContentType(response.mimeType) || isTextExtension(url)) {
 		const content = response.text;
 		const cachePath = saveCache ? await saveText(config, "pages", url, content, "md") : undefined;
 		return {
@@ -234,6 +153,81 @@ async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, a
 	}
 
 	return errorItem(url, `Unsupported content type: ${response.mimeType || "unknown"}`, response.status);
+}
+
+async function fetchDocument(
+	url: string,
+	response: Awaited<ReturnType<typeof fetchRemote>>,
+	detected: DetectedDocument,
+	config: Config,
+	signal: AbortSignal | undefined,
+	auth: AuthProfile | undefined,
+	saveCache: boolean,
+): Promise<FetchItem> {
+	const sourcePath = saveCache ? await saveBytes(config, "documents", url, response.bytes, detected.extension) : undefined;
+	const allowOcr = !auth && config.documents.ocr.mode !== "off";
+	let result;
+	try {
+		result = await extractDocument(detected, response.bytes, config, signal, allowOcr);
+	} catch (error) {
+		if (signal?.aborted) return errorItem(url, "Aborted", response.status);
+		return documentFailure(url, messageOf(error), response.status, sourcePath, config, auth, detected);
+	}
+	const cachePath = saveCache ? await saveText(config, "documents", url, result.text, "md") : undefined;
+	return {
+		url,
+		title: documentTitle(result.text, url),
+		content: result.text,
+		error: null,
+		mimeType: detected.mimeType,
+		status: response.status,
+		...(cachePath ? { cachePath } : {}),
+		...(sourcePath ? { sourcePath } : {}),
+	};
+}
+
+async function fetchImage(
+	url: string,
+	response: Awaited<ReturnType<typeof fetchRemote>>,
+	detected: DetectedDocument,
+	config: Config,
+	signal: AbortSignal | undefined,
+	auth: AuthProfile | undefined,
+	saveCache: boolean,
+): Promise<FetchItem> {
+	const ocrEnabled = !auth && config.documents.images === "ocr" && config.documents.ocr.mode !== "off";
+	if (!ocrEnabled) {
+		const cachePath = saveCache ? await saveBytes(config, "images", url, response.bytes, detected.extension) : undefined;
+		if (!cachePath) return errorItem(url, auth ? "Authenticated image fetches need auth cache session" : "Could not save the image to the cache", response.status);
+		return {
+			url,
+			title: titleFromUrl(url),
+			content: `Image saved to ${cachePath} (${detected.mimeType}, ${response.bytes.byteLength} bytes). Use the read tool on the path to view it.`,
+			error: null,
+			mimeType: detected.mimeType,
+			status: response.status,
+			cachePath,
+		};
+	}
+	const sourcePath = saveCache ? await saveBytes(config, "documents", url, response.bytes, detected.extension) : undefined;
+	try {
+		const result = await recognizeDocument({ bytes: response.bytes, mimeType: detected.mimeType, filename: detected.filename }, config, signal);
+		const cachePath = saveCache ? await saveText(config, "documents", url, result.text, "md") : undefined;
+		return {
+			url,
+			title: documentTitle(result.text, url),
+			content: result.text,
+			error: null,
+			mimeType: detected.mimeType,
+			status: response.status,
+			...(cachePath ? { cachePath } : {}),
+			...(sourcePath ? { sourcePath } : {}),
+		};
+	} catch (error) {
+		if (signal?.aborted) return errorItem(url, "Aborted", response.status);
+		const path = sourcePath ? ` Image saved to ${sourcePath}.` : "";
+		return errorItem(url, `OCR failed: ${messageOf(error)}.${path}`, response.status);
+	}
 }
 
 async function tryFallbacks(url: string, config: Config, signal: AbortSignal | undefined, failures: string[]): Promise<FetchItem | null> {
@@ -325,7 +319,7 @@ async function fetchViaFirecrawl(url: string, config: Config, apiKey: string | u
 	};
 }
 
-async function saveText(config: Config, kind: "pages" | "pdf", key: string, text: string, extension: string): Promise<string | undefined> {
+async function saveText(config: Config, kind: "pages" | "documents", key: string, text: string, extension: string): Promise<string | undefined> {
 	try {
 		return await writeCacheFile(config, kind, key, text, extension);
 	} catch {
@@ -333,11 +327,27 @@ async function saveText(config: Config, kind: "pages" | "pdf", key: string, text
 	}
 }
 
-async function saveBytes(config: Config, kind: "pdf" | "images", key: string, bytes: Uint8Array, extension: string): Promise<string | undefined> {
+async function saveBytes(config: Config, kind: "documents" | "images", key: string, bytes: Uint8Array, extension: string): Promise<string | undefined> {
 	try {
 		return await writeCacheFile(config, kind, key, bytes, extension);
 	} catch {
 		return undefined;
+	}
+}
+
+function isTextExtension(url: string): boolean {
+	try {
+		return /\.(?:txt|md|markdown|csv|tsv|json|jsonl|xml|yaml|yml|toml|log|rst|ini|conf|js|jsx|ts|tsx|py|go|rs|java|c|h|cpp|css)$/i.test(new URL(url).pathname);
+	} catch {
+		return false;
+	}
+}
+
+function isHtmlExtension(url: string): boolean {
+	try {
+		return /\.(?:html?|xhtml)$/i.test(new URL(url).pathname);
+	} catch {
+		return false;
 	}
 }
 
@@ -359,17 +369,28 @@ function titleFromUrl(url: string): string {
 	}
 }
 
-function pdfFailure(url: string, error: string, status: number, sourcePath: string | undefined, config: Config, auth?: AuthProfile): FetchItem {
+function documentFailure(
+	url: string,
+	error: string,
+	status: number,
+	sourcePath: string | undefined,
+	config: Config,
+	auth: AuthProfile | undefined,
+	detected: DetectedDocument,
+): FetchItem {
+	const saved = sourcePath ? ` Document saved to ${sourcePath}.` : "";
 	const suffix = sourcePath
-		? ` PDF saved to ${sourcePath}. Use bash with a local OCR/parser (for example ocrmypdf, marker, or pdftotext), or read the PDF pages as images.`
-		: auth && config.pdf.ocr !== "off"
-			? " Authenticated PDFs are not sent to OCR; use pdf.command for local extraction."
-			: config.pdf.command
-				? " The PDF was not cached; check cache.dir or auth cache settings."
-				: config.pdf.ocr !== "off"
-					? " Configure DEEPSEEK_API_KEY for OCR, or pdf.command for local extraction."
-					: " Configure pdf.command with a local OCR/parser for scanned documents.";
-	return { url, title: "", content: "", error: `${error}.${suffix}`, status, ...(sourcePath ? { sourcePath } : {}) };
+		? " Use documents.command for local extraction, or read the saved file with another tool."
+		: auth && config.documents.ocr.mode !== "off"
+			? " Authenticated documents are not sent to OCR; use documents.command for local extraction."
+			: detected.kind === "xlsx" || detected.kind === "xls" || detected.kind === "epub" || detected.kind === "mobi"
+				? " This format needs documents.command; the OCR API does not support it."
+				: config.documents.command
+					? " The document was not cached; check cache.dir or auth cache settings."
+					: config.documents.ocr.mode !== "off"
+						? " Configure DEEPSEEK_API_KEY for OCR, or documents.command for local extraction."
+						: " Configure documents.command or documents.ocr for this format.";
+	return { url, title: "", content: "", error: `${error}.${saved}${suffix}`, status, ...(sourcePath ? { sourcePath } : {}) };
 }
 
 function errorItem(url: string, error: string, status?: number): FetchItem {

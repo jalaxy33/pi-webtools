@@ -38,10 +38,18 @@ export type AuthProfile = {
 	cache: "off" | "session";
 };
 
-export type PdfProvider = "auto" | "unpdf" | "command";
-export type PdfCommandOutput = "auto" | "stdout" | "file" | "dir";
-export type PdfOcrMode = "off" | "fallback" | "always";
-export type PdfOcrPurpose = "text_recognition" | "rich_layout_recognition";
+export type DocumentProvider = "auto" | "unpdf" | "command";
+export type DocumentCommandOutput = "auto" | "stdout" | "file" | "dir";
+export type DocumentOcrMode = "off" | "fallback" | "always";
+export type DocumentOcrPurpose = "text_recognition" | "rich_layout_recognition";
+export type DocumentImageMode = "save" | "ocr";
+
+export type DocumentOcrConfig = {
+	provider: "deepseek";
+	mode: DocumentOcrMode;
+	purpose: DocumentOcrPurpose;
+	timeoutSeconds: number;
+};
 
 export type Config = {
 	exposure: Exposure;
@@ -65,17 +73,16 @@ export type Config = {
 		timeoutSeconds: number;
 		refreshHours: number;
 	};
-	pdf: {
+	documents: {
 		enabled: boolean;
 		maxMB: number;
 		maxPages: number;
-		provider: PdfProvider;
+		provider: DocumentProvider;
 		command?: string[];
-		commandOutput: PdfCommandOutput;
+		commandOutput: DocumentCommandOutput;
 		commandTimeoutSeconds: number;
-		ocr: PdfOcrMode;
-		ocrPurpose: PdfOcrPurpose;
-		ocrTimeoutSeconds: number;
+		images: DocumentImageMode;
+		ocr: DocumentOcrConfig;
 	};
 	network: {
 		proxy?: string;
@@ -168,16 +175,20 @@ export function defaults(): Config {
 			timeoutSeconds: 60,
 			refreshHours: 24 * 7,
 		},
-		pdf: {
+		documents: {
 			enabled: true,
 			maxMB: 20,
 			maxPages: 100,
 			provider: "auto",
 			commandOutput: "auto",
 			commandTimeoutSeconds: 120,
-			ocr: "off",
-			ocrPurpose: "text_recognition",
-			ocrTimeoutSeconds: 180,
+			images: "save",
+			ocr: {
+				provider: "deepseek",
+				mode: "off",
+				purpose: "text_recognition",
+				timeoutSeconds: 180,
+			},
 		},
 		network: {
 			noProxy: [],
@@ -200,7 +211,7 @@ export function defaults(): Config {
 function parseConfig(raw: Record<string, unknown>): Config {
 	const config = defaults();
 	const unknown = Object.keys(raw).find((key) =>
-		!["exposure", "search", "fetch", "providers", "github", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
+		!["exposure", "search", "fetch", "providers", "github", "documents", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
 	if (unknown) throw new ConfigError(`unknown key "${unknown}"`);
 
 	if (raw.exposure !== undefined) {
@@ -287,40 +298,46 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		if (github.refreshHours !== undefined) config.github.refreshHours = integer(github.refreshHours, "github.refreshHours", 1, 24 * 365);
 	}
 
-	const pdf = optionalObject(raw.pdf, "pdf");
-	if (pdf) {
-		if (pdf.enabled !== undefined) config.pdf.enabled = boolean(pdf.enabled, "pdf.enabled");
-		if (pdf.maxMB !== undefined) config.pdf.maxMB = integer(pdf.maxMB, "pdf.maxMB", 1, 50);
-		if (pdf.maxPages !== undefined) config.pdf.maxPages = integer(pdf.maxPages, "pdf.maxPages", 1, 1000);
-		if (pdf.provider !== undefined) {
-			if (pdf.provider !== "auto" && pdf.provider !== "unpdf" && pdf.provider !== "command") {
-				throw new ConfigError('pdf.provider must be "auto", "unpdf", or "command"');
+	const documents = optionalObject(raw.documents, "documents");
+	const legacyPdf = optionalObject(raw.pdf, "pdf");
+	const documentSource = documents ?? legacyPdf;
+	if (documentSource) {
+		const field = documents ? "documents" : "pdf";
+		if (documentSource.enabled !== undefined) config.documents.enabled = boolean(documentSource.enabled, `${field}.enabled`);
+		const maxMB = documentSource.maxMB ?? documentSource.maxSizeMB;
+		if (maxMB !== undefined) config.documents.maxMB = integer(maxMB, `${field}.maxMB`, 1, 50);
+		if (documentSource.maxPages !== undefined) config.documents.maxPages = integer(documentSource.maxPages, `${field}.maxPages`, 1, 1000);
+		if (documentSource.provider !== undefined) {
+			if (documentSource.provider !== "auto" && documentSource.provider !== "unpdf" && documentSource.provider !== "command") {
+				throw new ConfigError(`${field}.provider must be "auto", "unpdf", or "command"`);
 			}
-			config.pdf.provider = pdf.provider;
+			config.documents.provider = documentSource.provider;
 		}
-		if (pdf.command !== undefined) config.pdf.command = commandList(pdf.command, "pdf.command");
-		if (pdf.commandOutput !== undefined) {
-			if (pdf.commandOutput !== "auto" && pdf.commandOutput !== "stdout" && pdf.commandOutput !== "file" && pdf.commandOutput !== "dir") {
-				throw new ConfigError('pdf.commandOutput must be "auto", "stdout", "file", or "dir"');
+		if (documentSource.command !== undefined) config.documents.command = commandList(documentSource.command, `${field}.command`);
+		if (documentSource.commandOutput !== undefined) {
+			if (documentSource.commandOutput !== "auto" && documentSource.commandOutput !== "stdout" && documentSource.commandOutput !== "file" && documentSource.commandOutput !== "dir") {
+				throw new ConfigError(`${field}.commandOutput must be "auto", "stdout", "file", or "dir"`);
 			}
-			config.pdf.commandOutput = pdf.commandOutput;
+			config.documents.commandOutput = documentSource.commandOutput;
 		}
-		if (pdf.commandTimeoutSeconds !== undefined) config.pdf.commandTimeoutSeconds = integer(pdf.commandTimeoutSeconds, "pdf.commandTimeoutSeconds", 1, 600);
-		if (pdf.ocr !== undefined) {
-			if (pdf.ocr !== "off" && pdf.ocr !== "fallback" && pdf.ocr !== "always") {
-				throw new ConfigError('pdf.ocr must be "off", "fallback", or "always"');
-			}
-			config.pdf.ocr = pdf.ocr;
+		if (documentSource.commandTimeoutSeconds !== undefined) config.documents.commandTimeoutSeconds = integer(documentSource.commandTimeoutSeconds, `${field}.commandTimeoutSeconds`, 1, 600);
+		if (documentSource.images !== undefined) {
+			if (documentSource.images !== "save" && documentSource.images !== "ocr") throw new ConfigError(`${field}.images must be "save" or "ocr"`);
+			config.documents.images = documentSource.images;
 		}
-		if (pdf.ocrPurpose !== undefined) {
-			if (pdf.ocrPurpose !== "text_recognition" && pdf.ocrPurpose !== "rich_layout_recognition") {
-				throw new ConfigError('pdf.ocrPurpose must be "text_recognition" or "rich_layout_recognition"');
-			}
-			config.pdf.ocrPurpose = pdf.ocrPurpose;
+		if (documentSource.ocr !== undefined) parseOcr(documentSource.ocr, field, config);
+		// Legacy flat fields from the pdf section.
+		if (documentSource.ocrPurpose !== undefined) parseOcrPurpose(documentSource.ocrPurpose, `${field}.ocrPurpose`, config);
+		if (documentSource.ocrTimeoutSeconds !== undefined) config.documents.ocr.timeoutSeconds = integer(documentSource.ocrTimeoutSeconds, `${field}.ocrTimeoutSeconds`, 1, 300);
+		if (documentSource.ocrProvider !== undefined) {
+			if (documentSource.ocrProvider !== "deepseek") throw new ConfigError(`${field}.ocrProvider must be "deepseek"`);
+			config.documents.ocr.provider = documentSource.ocrProvider;
 		}
-		if (pdf.ocrTimeoutSeconds !== undefined) config.pdf.ocrTimeoutSeconds = integer(pdf.ocrTimeoutSeconds, "pdf.ocrTimeoutSeconds", 1, 300);
-		if (config.pdf.provider === "command" && !config.pdf.command) {
-			throw new ConfigError('pdf.provider "command" requires pdf.command');
+		if (config.documents.provider === "command" && !config.documents.command) {
+			throw new ConfigError(`${field}.provider "command" requires ${field}.command`);
+		}
+		if (config.documents.images === "ocr" && config.documents.ocr.mode === "off") {
+			throw new ConfigError(`${field}.images "ocr" requires ${field}.ocr.mode not to be "off"`);
 		}
 	}
 
@@ -411,6 +428,32 @@ function fetchProviderList(value: unknown): FetchProviderName[] {
 
 export function trimSlash(value: string): string {
 	return value.replace(/\/+$/, "");
+}
+
+function parseOcr(value: unknown, field: string, config: Config): void {
+	if (typeof value === "string") {
+		if (value !== "off" && value !== "fallback" && value !== "always") throw new ConfigError(`${field}.ocr must be "off", "fallback", or "always"`);
+		config.documents.ocr.mode = value;
+		return;
+	}
+	if (!isObject(value)) throw new ConfigError(`${field}.ocr must be a string or an object`);
+	if (value.provider !== undefined) {
+		if (value.provider !== "deepseek") throw new ConfigError(`${field}.ocr.provider must be "deepseek"`);
+		config.documents.ocr.provider = value.provider;
+	}
+	if (value.mode !== undefined) {
+		if (value.mode !== "off" && value.mode !== "fallback" && value.mode !== "always") throw new ConfigError(`${field}.ocr.mode must be "off", "fallback", or "always"`);
+		config.documents.ocr.mode = value.mode;
+	}
+	if (value.purpose !== undefined) parseOcrPurpose(value.purpose, `${field}.ocr.purpose`, config);
+	if (value.timeoutSeconds !== undefined) config.documents.ocr.timeoutSeconds = integer(value.timeoutSeconds, `${field}.ocr.timeoutSeconds`, 1, 300);
+}
+
+function parseOcrPurpose(value: unknown, label: string, config: Config): void {
+	if (value !== "text_recognition" && value !== "rich_layout_recognition") {
+		throw new ConfigError(`${label} must be "text_recognition" or "rich_layout_recognition"`);
+	}
+	config.documents.ocr.purpose = value;
 }
 
 function parseAuthProfile(name: string, value: unknown): AuthProfile {

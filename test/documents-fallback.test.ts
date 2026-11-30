@@ -41,16 +41,16 @@ function config(baseUrl: string, ocr: "off" | "fallback" | "always") {
 	config.network.proxy = "";
 	config.ssrf.allowRanges = ["127.0.0.1/32"];
 	config.fetch.providers = ["http"];
-	config.pdf.provider = "unpdf";
-	config.pdf.ocr = ocr;
+	config.documents.provider = "unpdf";
+	config.documents.ocr.mode = ocr;
 	config.providers.deepseek = { apiKey: "test-key", baseUrl };
 	return config;
 }
 
-test("does not call OCR when pdf.ocr is off", async () => {
+test("does not call OCR when documents.ocr is off", async () => {
 	await withHarness(async ({ baseUrl, ocrCalls }) => {
 		const result = await fetchOne(`${baseUrl}/scanned.pdf`, "readable", config(baseUrl, "off"));
-		expect(result.error).toContain("no extractable text");
+		expect(result.error).toContain("needs documents.command or documents.ocr");
 		expect(ocrCalls()).toBe(0);
 	});
 });
@@ -64,7 +64,7 @@ test("falls back to OCR after local extraction finds no text", async () => {
 	});
 });
 
-test("runs OCR first when pdf.ocr is always", async () => {
+test("runs OCR first when documents.ocr is always", async () => {
 	await withHarness(async ({ baseUrl, ocrCalls }) => {
 		const result = await fetchOne(`${baseUrl}/scanned.pdf`, "readable", config(baseUrl, "always"));
 		expect(result.error).toBeNull();

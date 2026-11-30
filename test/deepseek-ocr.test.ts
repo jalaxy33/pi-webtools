@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import http from "node:http";
 import { defaults } from "../src/config.ts";
-import { recognizePdf } from "../src/deepseek-ocr.ts";
+import { recognizeDocument } from "../src/deepseek-ocr.ts";
 
 async function withServer(
 	handler: (body: Buffer, res: http.ServerResponse) => void,
@@ -32,7 +32,7 @@ test("sends purpose before the file and parses page text", async () => {
 		const config = defaults();
 		config.network.proxy = "";
 		config.providers.deepseek = { apiKey: "test-key", baseUrl };
-		const result = await recognizePdf(new Uint8Array([1, 2, 3]), config);
+		const result = await recognizeDocument({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config);
 		expect(result.pages).toBe(1);
 		expect(result.text).toBe("<!-- Page 1 -->\n\nhello");
 	});
@@ -46,11 +46,11 @@ test("reports an error object in a 200 response", async () => {
 		const config = defaults();
 		config.network.proxy = "";
 		config.providers.deepseek = { apiKey: "test-key", baseUrl };
-		await expect(recognizePdf(new Uint8Array([1, 2, 3]), config)).rejects.toThrow(/bad document/);
+		await expect(recognizeDocument({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config)).rejects.toThrow(/bad document/);
 	});
 });
 
-test("limits returned OCR pages to pdf.maxPages", async () => {
+test("limits returned OCR pages to documents.maxPages", async () => {
 	await withServer((_body, res) => {
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(JSON.stringify({
@@ -63,9 +63,9 @@ test("limits returned OCR pages to pdf.maxPages", async () => {
 	}, async (baseUrl) => {
 		const config = defaults();
 		config.network.proxy = "";
-		config.pdf.maxPages = 1;
+		config.documents.maxPages = 1;
 		config.providers.deepseek = { apiKey: "test-key", baseUrl };
-		const result = await recognizePdf(new Uint8Array([1, 2, 3]), config);
+		const result = await recognizeDocument({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config);
 		expect(result.text).toContain("first");
 		expect(result.text).not.toContain("second");
 		expect(result.text).toContain("OCR extracted pages 1-1 of 2");

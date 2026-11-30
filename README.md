@@ -1,9 +1,10 @@
 # pi-webtools
 
-Web search and page fetching for Pi. Two tools, no curator, no AI summaries, no video.
+Web search and page/document fetching for Pi. Two tools, no curator, no AI summaries, no video.
 
 `web_search` returns raw titles, URLs, and snippets. `fetch_content` returns the source as
-Markdown or raw text, and handles web pages, PDFs, images, and GitHub repositories.
+Markdown or raw text, and handles web pages, PDFs, Word/PowerPoint/Excel files, EPUB/MOBI,
+images, and GitHub repositories.
 
 ## Install
 
@@ -43,10 +44,10 @@ fetch_content({ url: "https://docs.company.com/page", auth: "work" })
 
 - Web pages are reduced to readable Markdown with Defuddle, then saved under the cache directory.
   If the page is mostly a JavaScript shell, the configured fallback providers are tried.
-- PDFs are read with local `unpdf`, one page at a time. The original PDF and the extracted
-  Markdown are both saved. Scanned PDFs without a text layer are handed back as a file path;
-  see [PDF extraction](#pdf-extraction) for the optional local command hook.
-- Images are saved to the cache; use the `read` tool on the returned path to view one.
+- Documents are detected from content type, extension, and magic bytes. PDFs use local `unpdf`
+  page by page; Word, PowerPoint, Excel, EPUB, and MOBI can go through `documents.command`; PDFs,
+  Word, PowerPoint, and images can optionally use DeepSeek OCR. See [Documents](#documents).
+- Images are saved to the cache by default; `documents.images: "ocr"` runs OCR on them instead.
 - `auth: "<profile>"` sends the headers configured for that profile. It is limited to HTTPS hosts
   in the profile, refuses cross-origin redirects, and never uses the hosted extraction fallbacks.
 - GitHub repository URLs are shallow-cloned into the cache. The result contains the local path, the
@@ -70,7 +71,7 @@ return pages.urls.map(({ url, title, content }) => ({ url, title, firstLine: con
 
 `web_search` resolves to `{ queries: [{ query, provider, results, error }] }` and `fetch_content`
 to `{ urls: [{ url, title, content, error, cachePath?, sourcePath? }] }`. `cachePath` is the saved
-Markdown; `sourcePath` is the original PDF, when one was saved. Failed searches and fetches resolve with
+Markdown; `sourcePath` is the original document, when one was saved. Failed searches and fetches resolve with
 `error` set; invalid arguments reject.
 
 ## Exposure
@@ -119,11 +120,12 @@ with `$NAME` or `${NAME}`.
     }
   },
   "github": { "enabled": true, "refreshHours": 168 },
-  "pdf": {
+  "documents": {
     "enabled": true,
     "maxMB": 20,
     "maxPages": 100,
-    "provider": "auto"
+    "provider": "auto",
+    "images": "save"
   },
   "cache": {
     "dir": "~/.pi/agent/webtools-cache",
@@ -191,94 +193,127 @@ profile exists. A profile requires:
 - `cache`: `"off"` (default) or `"session"`.
 
 Auth fetches require HTTPS, stay on the original origin, and skip Jina/Firecrawl. Authenticated
-PDFs are not sent to DeepSeek OCR either; use `pdf.command` for local extraction. They are for pages
-behind a login, not for browser automation. The plugin does not read Chromium cookie databases; put
+documents are not sent to DeepSeek OCR either; use `documents.command` for local extraction. They
+are for pages behind a login, not for browser automation. The plugin does not read Chromium cookie databases; put
 the value you need in `headers`, or use a browser tool for pages that require a real browser session.
 
-### PDF extraction
+### Documents
 
-The default is local `unpdf` text extraction. Each page is emitted as
-`<!-- Page N -->` followed by its text. The original PDF is saved next to the Markdown, so an agent
-can use a different tool when needed.
+`fetch_content` recognizes document formats by content type, extension, and magic bytes:
 
-`pdf.provider` is `auto` (default), `unpdf`, or `command`:
+| Format | Magic / MIME | Extraction |
+|---|---|---|
+| PDF | `%PDF-` | `unpdf`, `documents.command`, DeepSeek OCR |
+| DOC / DOCX | OLE or ZIP + Office MIME/extension | `documents.command`, DeepSeek OCR |
+| PPT / PPTX | OLE or ZIP + Office MIME/extension | `documents.command`, DeepSeek OCR |
+| XLS / XLSX | OLE or ZIP + Office MIME/extension | `documents.command` only |
+| EPUB | ZIP + EPUB MIME/extension | `documents.command` only |
+| MOBI | `BOOKMOBI` header | `documents.command` only |
+| Images | PNG/JPEG/GIF/WebP/BMP/TIFF magic | saved by default, optional DeepSeek OCR |
+| TXT / MD / CSV / JSON / XML | text MIME | returned directly |
+| HTML | `text/html` | Defuddle |
 
-- `auto`: run `pdf.command` when configured, then fall back to `unpdf`.
-- `unpdf`: local text extraction only.
-- `command`: run `pdf.command`; fail instead of falling back to `unpdf`. The separate `pdf.ocr`
-  switch can still provide OCR.
+`documents.provider` controls the local PDF chain: `auto` (default), `unpdf`, or `command`.
 
-`pdf.ocr` is a separate optional switch for hosted OCR; it is described below.
+- `auto`: run `documents.command` when configured, then fall back to `unpdf`.
+- `unpdf`: local PDF text extraction only.
+- `command`: use `documents.command`; do not fall back to `unpdf`. OCR can still run if enabled.
 
-### PDF command
+For Word/PowerPoint, the local chain is `documents.command`; there is no built-in Office parser.
+XLS/XLSX, EPUB, and MOBI also need `documents.command` because the OCR API does not return text
+for those formats. DeepSeek's Files API document parsing returns a `file_id` for a later chat
+request, not downloadable Markdown, so it is not used here: the plugin returns source text, not a
+model answer.
 
-`pdf.command` is an argv array. Each element supports these placeholders:
+### Documents command
+
+`documents.command` is an argv array. Each element supports these placeholders:
 
 | Placeholder | Value |
 |---|---|
-| `{input}` | the PDF file |
+| `{input}` | the downloaded file |
+| `{filename}` | its original filename |
+| `{mime}` | its content type |
 | `{outputDir}` | an empty directory for outputs |
 | `{outputFile}` | preferred Markdown output path |
 | `{maxPages}` | the configured page limit |
 
-The command runs without a shell, with `PDF_INPUT`, `PDF_OUTPUT_DIR`, `PDF_OUTPUT_FILE`, and
-`PDF_MAX_PAGES` in the environment. It inherits the rest of the process environment, including any
-API keys, so only configure a command you trust. The page limit is advisory for an external command; the plugin
-cannot enforce it inside a program it does not control. Output is read from `{outputFile}`, then the
-largest `.md`/`.txt` file under `{outputDir}`, then stdout, unless `pdf.commandOutput` is set to
-`"stdout"`, `"file"`, or `"dir"`. A failed command falls back to `unpdf` under `auto`.
+The command runs without a shell, with `DOCUMENT_INPUT`, `DOCUMENT_FILENAME`, `DOCUMENT_MIME`,
+`DOCUMENT_OUTPUT_DIR`, `DOCUMENT_OUTPUT_FILE`, and `DOCUMENT_MAX_PAGES` in the environment. It
+inherits the rest of the process environment, including any API keys, so only configure a command
+you trust. The page limit is advisory for an external command; the plugin cannot enforce it inside a
+program it does not control. Output is read from `{outputFile}`, then the largest `.md`/`.txt`/`.csv`/`.tsv` file
+under `{outputDir}`, then stdout, unless `documents.commandOutput` is set to `"stdout"`, `"file"`,
+or `"dir"`.
 
 Examples:
 
 ```json
-{ "pdf": { "command": ["pdftotext", "-layout", "{input}", "{outputFile}"] } }
+{ "documents": { "command": ["pdftotext", "-layout", "{input}", "{outputFile}"] } }
 ```
 
 ```json
 {
-  "pdf": {
+  "documents": {
+    "command": ["pandoc", "{input}", "-t", "gfm", "-o", "{outputFile}"]
+  }
+}
+```
+
+```json
+{
+  "documents": {
     "command": ["marker_single", "{input}", "--output_dir", "{outputDir}", "--output_format", "markdown"]
   }
 }
 ```
 
+For XLS/XLSX, EPUB, MOBI, or a hosted parser, point `documents.command` at a small wrapper script
+that calls LibreOffice, Calibre, or another converter. The plugin does not bundle those tools.
+A failed command falls back to `unpdf` only for PDFs under `provider: "auto"`.
+
 ### DeepSeek OCR
 
-For scanned PDFs, the optional [DeepSeek OCR backend](https://api-docs.deepseek.com/zh-cn/guides/ocr/)
-returns per-page text directly. It is not a chat completion: the plugin uploads the PDF to `POST /v1/tools/ocr`, gets text back, and never
+The optional [DeepSeek OCR backend](https://api-docs.deepseek.com/zh-cn/guides/ocr/) returns
+per-page text directly for PDF, Word (DOC/DOCX), PowerPoint (PPT/PPTX), and images. It is not a
+chat completion: the plugin uploads the file to `POST /v1/tools/ocr`, gets text back, and never
 sends the document to a model for summarization. The response is not stored in Files API.
 
 ```json
 {
-  "pdf": {
+  "documents": {
     "provider": "auto",
-    "ocr": "fallback",
-    "ocrPurpose": "text_recognition",
-    "ocrTimeoutSeconds": 180
+    "ocr": {
+      "provider": "deepseek",
+      "mode": "fallback",
+      "purpose": "text_recognition",
+      "timeoutSeconds": 180
+    }
   }
 }
 ```
 
-- `ocr`: `"off"` (default), `"fallback"`, or `"always"`.
-  - `off`: never upload a PDF.
-  - `fallback`: upload only when local extraction produced no text (scanned PDFs).
-  - `always`: try OCR first for every PDF; local extraction remains the fallback.
-- `ocrPurpose`: `"text_recognition"` (default) returns plain page text and drops images.
+- `ocr.mode`: `"off"` (default), `"fallback"`, or `"always"`.
+  - `off`: never upload a document.
+  - `fallback`: upload only when local extraction produced no text.
+  - `always`: try OCR first; local extraction remains the fallback.
+- `ocr.provider`: currently `"deepseek"`. The interface leaves room for another OCR adapter later.
+- `ocr.purpose`: `"text_recognition"` (default) returns plain page text and drops images.
   `"rich_layout_recognition"` keeps layout markers such as `<｜ref｜>` and `<｜box｜>` with
   coordinates; use it only when you need the positions.
-- `ocrTimeoutSeconds`: upload plus recognition budget, default 180.
+- `ocr.timeoutSeconds`: upload plus recognition budget, default 180.
 - Credentials: `DEEPSEEK_API_KEY` or `providers.deepseek.apiKey` (the same key as DeepSeek search).
-- Limits: the API accepts PDFs up to 100 MB and 1,000 pages; the plugin still caps the download at
-  `pdf.maxMB`. OCR processes the whole upload, and `pdf.maxPages` truncates the returned text.
+- Limits: the API accepts files up to 100 MB and 1,000 pages; the plugin still caps the download at
+  `documents.maxMB`. OCR processes the whole upload, and `documents.maxPages` truncates the returned text.
 - Billing and privacy: the OCR API is billed per page (1.5 CNY per 1,000 pages at the time of
-  writing), and the PDF is uploaded to DeepSeek. Do not enable it for documents that must stay
-  local. Under `always`, a failed OCR call falls back to local extraction; under `fallback`, the final
-  error names the OCR failure.
+  writing), and the file is uploaded to DeepSeek. Do not enable it for documents that must stay
+  local. Authenticated fetches never use OCR; use `documents.command` for those.
+- `documents.images`: `"save"` (default) keeps an image path, or `"ocr"` sends images through the
+  configured OCR provider. `"ocr"` with `ocr.mode: "off"` is a config error.
 
-For OCRmyPDF or a hosted parser, point `pdf.command` at a small wrapper script. The plugin does not
-bundle an OCR engine. Without `pdf.command` or `pdf.ocr`, an empty text layer returns the saved PDF
-path and a hint to run a local OCR/parser or read the pages as images. No PDF is uploaded unless
-`pdf.ocr` is enabled.
+Without `documents.command` or `documents.ocr`, a document with no extractable text is saved and
+returned with a hint to use a local parser or read the pages as images. No document is uploaded
+unless `documents.ocr` is enabled.
 
 ## Files
 
@@ -286,8 +321,8 @@ path and a hint to run a local OCR/parser or read the pages as images. No PDF is
 ~/.pi/agent/webtools.json          # configuration
 ~/.pi/agent/webtools-cache/        # disposable cache
   pages/<sha256>.md
-  pdf/<sha256>.pdf
-  pdf/<sha256>.md
+  documents/<sha256>.<ext>
+  documents/<sha256>.md
   images/<sha256>.<ext>
   repos/<owner>/<repo>/
 ```
@@ -314,13 +349,13 @@ rm -rf ~/.pi/agent/webtools-cache
   other reserved addresses are refused. `ssrf.allowRanges` exempts specific CIDR ranges, such as the
   fake-IP range many transparent proxies use.
 - Every redirect is validated again. Text responses are capped at `fetch.maxBytes` (5 MB by default).
-  When PDF extraction is enabled, the read cap is raised to `pdf.maxMB` (20 MB) so PDFs can be
-  fetched. Requests time out after 30 seconds.
+  When document extraction is enabled, the read cap is raised to `documents.maxMB` (20 MB) so
+  documents can be fetched. Requests time out after 30 seconds.
 - Proxying is supported through `network.proxy`; authenticated fetches use static headers from
   `auth` profiles. The plugin does not read browser cookie databases and has no MCP server.
 - No curator, no AI summary, no `answer` or `extract` mode, no YouTube or local video, no GitHub
-  PR/issue rendering, and no bundled OCR engine. Scanned PDFs need `pdf.command` or the optional
-  DeepSeek OCR upload.
+  PR/issue rendering, and no bundled OCR engine. Scanned documents need `documents.command` or the
+  optional DeepSeek OCR upload.
 - GitHub `tree` and `blob` URLs treat the first path segment after `tree`/`blob` as the ref. Branch
   names containing `/` need to be reached through the repository view instead.
 
@@ -342,9 +377,11 @@ The old top-level `proxy` becomes `network.proxy`; `fetchContent.curl` becomes `
 `network.transport: "curl"` when you want it for every request. `lockProxy` has no equivalent
 because there is no per-call proxy parameter. `allowBrowserCookies` and
 `authFetch` are not migrated: put the needed token or cookie in an `auth.<name>.headers` entry
-instead. `pdf.maxSizeMB` becomes `pdf.maxMB`, and `pdf.maxPages` keeps its name. The old Datalab,
-Gemini, and self-hosted PDF endpoints are not built in; use `pdf.command` for a local CLI and
-`pdf.ocr: "fallback"` for DeepSeek's OCR endpoint.
+instead. Old `pdf` settings map to `documents`: `pdf.maxSizeMB` → `documents.maxMB`,
+`pdf.maxPages` → `documents.maxPages`, `pdf.command` → `documents.command`, and a string
+`pdf.ocr` becomes `documents.ocr.mode`. The `pdf` section itself is accepted as a legacy alias;
+new config should use `documents`. If both are present, `documents` wins. The old Datalab, Gemini, and self-hosted PDF endpoints are not
+built in; use `documents.command` for a local CLI and `documents.ocr` for DeepSeek OCR.
 
 ## Development
 

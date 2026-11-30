@@ -14,7 +14,7 @@ async function withConfig(value: unknown, run: (path: string) => Promise<void>):
 	}
 }
 
-test("parses network, auth, and pdf fields", async () => {
+test("parses network, auth, and documents fields", async () => {
 	process.env.PI_WEBTOOLS_TEST_TOKEN = "secret";
 	await withConfig({
 		network: { proxy: "http://127.0.0.1:7890", noProxy: ["localhost"], transport: "curl" },
@@ -40,12 +40,12 @@ test("parses network, auth, and pdf fields", async () => {
 		expect(config.network.transport).toBe("curl");
 		expect(config.auth.work?.headers.Authorization).toBe("Bearer secret");
 		expect(config.auth.work?.cache).toBe("session");
-		expect(config.pdf.provider).toBe("command");
-		expect(config.pdf.maxPages).toBe(20);
-		expect(config.pdf.command).toEqual(["pdftotext", "{input}", "{outputFile}"]);
-		expect(config.pdf.ocr).toBe("fallback");
-		expect(config.pdf.ocrPurpose).toBe("rich_layout_recognition");
-		expect(config.pdf.ocrTimeoutSeconds).toBe(90);
+		expect(config.documents.provider).toBe("command");
+		expect(config.documents.maxPages).toBe(20);
+		expect(config.documents.command).toEqual(["pdftotext", "{input}", "{outputFile}"]);
+		expect(config.documents.ocr.mode).toBe("fallback");
+		expect(config.documents.ocr.purpose).toBe("rich_layout_recognition");
+		expect(config.documents.ocr.timeoutSeconds).toBe(90);
 	});
 	delete process.env.PI_WEBTOOLS_TEST_TOKEN;
 });
@@ -64,7 +64,7 @@ test("rejects an auth header that expands to nothing", async () => {
 	});
 });
 
-test("rejects invalid PDF OCR settings", async () => {
+test("rejects invalid document OCR settings", async () => {
 	await withConfig({ pdf: { ocr: "sometimes" } }, async (path) => {
 		expect(() => loadConfig(path)).toThrow(/pdf.ocr/);
 	});
@@ -73,7 +73,7 @@ test("rejects invalid PDF OCR settings", async () => {
 	});
 });
 
-test("rejects invalid network and PDF settings", async () => {
+test("rejects invalid network and document settings", async () => {
 	for (const value of [
 		{ network: { proxy: "ftp://127.0.0.1:21" } },
 		{ network: { transport: "magic" } },
@@ -93,4 +93,27 @@ test("rejects invalid or all-address SSRF ranges", async () => {
 			expect(() => loadConfig(path)).toThrow(/ssrf.allowRanges/);
 		});
 	}
+});
+
+test("rejects images ocr while OCR is off", async () => {
+	await withConfig({ documents: { images: "ocr" } }, async (path) => {
+		expect(() => loadConfig(path)).toThrow(/images/);
+	});
+});
+
+test("parses documents with an OCR object", async () => {
+	await withConfig({
+		documents: {
+			maxMB: 30,
+			maxPages: 40,
+			images: "ocr",
+			ocr: { provider: "deepseek", mode: "always", purpose: "rich_layout_recognition", timeoutSeconds: 120 },
+		},
+	}, async (path) => {
+		const config = loadConfig(path);
+		expect(config.documents.maxMB).toBe(30);
+		expect(config.documents.maxPages).toBe(40);
+		expect(config.documents.images).toBe("ocr");
+		expect(config.documents.ocr).toEqual({ provider: "deepseek", mode: "always", purpose: "rich_layout_recognition", timeoutSeconds: 120 });
+	});
 });

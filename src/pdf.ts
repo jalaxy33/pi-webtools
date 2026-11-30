@@ -23,16 +23,3 @@ export async function extractPdfText(bytes: Uint8Array, maxPages: number): Promi
 		truncated: pages.length > maxPages,
 	};
 }
-
-export function pdfTitle(text: string, url: string): string {
-	const line = text
-		.split("\n")
-		.map((entry) => entry.trim())
-		.find((entry) => entry && !entry.startsWith("<!--"));
-	if (line) return line.replace(/^#+\s*/, "").replace(/\*+/g, "").trim().slice(0, 120);
-	try {
-		return decodeURIComponent(new URL(url).pathname.split("/").filter(Boolean).pop() ?? url);
-	} catch {
-		return url;
-	}
-}

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { extractPdfText, pdfTitle } from "../src/pdf.ts";
+import { extractPdfText } from "../src/pdf.ts";
+import { documentTitle } from "../src/documents.ts";
 
 test("extracts page markers and leaves the caller's bytes usable", async () => {
 	const bytes = await readFile(join(import.meta.dir, "fixtures", "sample.pdf"));
@@ -14,5 +15,5 @@ test("extracts page markers and leaves the caller's bytes usable", async () => {
 });
 
 test("derives a title from the first text line", () => {
-	expect(pdfTitle("<!-- Page 1 -->\n\n# Sample PDF\n\nbody", "https://example.com/file.pdf")).toBe("Sample PDF");
+	expect(documentTitle("<!-- Page 1 -->\n\n# Sample PDF\n\nbody", "https://example.com/file.pdf")).toBe("Sample PDF");
 });
