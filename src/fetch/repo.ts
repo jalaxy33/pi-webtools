@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import type { Config } from "../platform/config.ts";
 import { cacheRoot, ensureDir, repoCachePath, touchPath } from "../platform/cache.ts";
 import { assertUrlAllowed } from "../platform/net.ts";
+import { resolveProxy } from "../platform/proxy.ts";
 import type { FetchItem } from "./types.ts";
 
 export type RepoKind = "repo" | "tree" | "blob";
@@ -21,7 +22,7 @@ export type RepoTarget =
 	| (RepoBase & { kind: "tree"; ref: string; path: string })
 	| (RepoBase & { kind: "blob"; ref: string; path: string });
 
-const NAME = /^[A-Za-z0-9._-]+$/;
+const NAME = /^[A-Za-z0-9._~+@-]+$/;
 const GITEA_HOSTS = new Set(["codeberg.org", "gitea.com"]);
 
 export function parseRepoUrl(raw: string): RepoTarget | null {
@@ -196,8 +197,13 @@ async function ensureClone(repoDir: string, repoUrl: string, ref: string | undef
 
 	const parent = dirname(repoDir);
 	const temp = join(parent, `.${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
+	const proxy = resolveProxy(new URL(repoUrl), config).proxy ?? "";
 	// Git follows redirects internally, which would bypass the URL check.
-	const args = ["-c", "http.followRedirects=false", "clone", "--depth", "1", "--single-branch", "--no-tags"];
+	const args = [
+		"-c", `http.proxy=${proxy}`,
+		"-c", "http.followRedirects=false",
+		"clone", "--quiet", "--depth", "1", "--single-branch", "--no-tags",
+	];
 	if (ref) args.push("--branch", ref);
 	args.push(repoUrl, temp);
 	try {
@@ -369,7 +375,7 @@ function git(args: string[], cwd: string, config?: Config, signal?: AbortSignal)
 				timeout: timeoutSeconds * 1000,
 				maxBuffer: 20 * 1024 * 1024,
 				signal,
-				env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+				env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", LANGUAGE: "C" },
 			},
 			(error, stdout, stderr) => {
 				if (error) {
@@ -418,7 +424,7 @@ function validName(value: string): boolean {
 }
 
 function validRef(value: string): boolean {
-	return value.length > 0 && value !== "." && value !== ".." && !/[\\/:]/.test(value);
+	return value.length > 0 && value !== "." && value !== ".." && !/[\s\\/:]/.test(value);
 }
 
 function pathFrom(parts: string[]): string | null {

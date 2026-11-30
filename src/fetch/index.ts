@@ -29,11 +29,23 @@ export async function fetchContent(urls: string[], mode: FetchMode, config: Conf
 export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
 	const url = normalizeUrl(rawUrl);
 	if (signal?.aborted) return errorItem(url, "Aborted");
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return errorItem(url, "Invalid URL");
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return errorItem(url, `Unsupported URL scheme: ${parsed.protocol}`);
+	}
+	if (parsed.username || parsed.password) {
+		return errorItem(url, "URLs with credentials are not supported; use an auth profile");
+	}
 	if (auth) assertAuthUrl(auth, url);
 
 	let repo;
 	try {
-		repo = auth ? null : parseRepoUrl(url);
+		repo = auth || mode === "raw" ? null : parseRepoUrl(url);
 	} catch {
 		repo = null;
 	}
@@ -78,13 +90,15 @@ async function fetchReadable(url: string, config: Config, signal?: AbortSignal, 
 		primary = await fetchViaHttp(url, config, signal, auth);
 	} catch (error) {
 		if (signal?.aborted) return errorItem(url, "Aborted");
-		failures.push(`http: ${messageOf(error)}`);
+		const message = messageOf(error);
+		if (isTerminalFetchError(message)) return errorItem(url, message);
+		failures.push(`http: ${message}`);
 	}
 	if (auth) return primary ?? errorItem(url, failures.join("; ") || "Could not fetch the URL");
 
 	if (primary) {
 		if (primary.error === null && primary.content.length >= MIN_USEFUL_CHARS) return primary;
-		if (primary.error && /^HTTP (?:404|410)\b/.test(primary.error)) return primary;
+		if (primary.error && (isTerminalFetchError(primary.error) || /^HTTP (?:404|410)\b/.test(primary.error))) return primary;
 		if (primary.error === null && primary.content.trim().length > 0) {
 			const fallback = await tryFallbacks(url, config, signal, failures);
 			if (fallback) return fallback;
@@ -97,6 +111,10 @@ async function fetchReadable(url: string, config: Config, signal?: AbortSignal, 
 	if (fallback) return fallback;
 	if (primary) return primary;
 	return errorItem(url, failures.length > 0 ? failures.join("; ") : "Could not fetch the URL");
+}
+
+function isTerminalFetchError(message: string): boolean {
+	return /^(?:Response too large\b|Refusing to fetch\b|Unsupported URL scheme\b|URLs with credentials\b|Invalid URL\b)/i.test(message);
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {

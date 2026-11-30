@@ -58,7 +58,8 @@ fetch_content({ url: "https://docs.company.com/page", auth: "work" })
   `/-/blob/...`; Bitbucket uses `/src/...` and `/raw/...`; Codeberg/Gitea uses `/src/branch/...`
   and `/raw/branch/...`. Any other public HTTPS host is recognized when the URL ends in `.git`.
   The plugin does not pass git credentials, so private repositories are out of scope.
-- `mode: "raw"` returns the HTTP body as text and never uses an extraction fallback.
+- `mode: "raw"` returns the HTTP body as text, including for repository URLs, and never uses
+  repository handling or an extraction fallback.
 
 When `fetch_content` is called directly, long content is cut at `fetch.maxInlineChars` and the full
 text is named in a cache path. From a codemode script the structured result contains the full text.
@@ -156,7 +157,7 @@ Search providers read their usual environment variables:
 | `tavily` | `TAVILY_API_KEY` | |
 | `brave` | `BRAVE_API_KEY` | |
 | `exa` | `EXA_API_KEY` | |
-| `firecrawl` | `FIRECRAWL_API_KEY` | also used by the fetch fallback |
+| `firecrawl` | `FIRECRAWL_API_KEY` | also used by the fetch fallback; a self-hosted `baseUrl` can replace the key |
 | `deepseek` | `DEEPSEEK_API_KEY` | queries are capped at 128 characters |
 | `anysearch` | `ANYSEARCH_API_KEY` | key optional; always available |
 | `searxng` | `SEARXNG_BASE_URL` | set a base URL; no API key |
@@ -167,8 +168,8 @@ without a key, the plugin has a working search path out of the box. A tool call 
 `provider` overrides the configured chain for that call; `provider: "auto"` uses it.
 
 `fetch.providers` is the ordered fallback chain. `http` is local extraction. `jina` is a keyless
-hosted reader and `firecrawl` needs a key; both see the target URL, so remove them if the pages are
-private. `http` is always tried first.
+hosted reader and `firecrawl` needs a key or a self-hosted base URL; both see the target URL, so
+remove them if the pages are private. `http` is always tried first.
 
 `repos` controls repository fetching: `enabled`, `timeoutSeconds`, and `refreshHours`. The old
 `github` section is accepted as an alias; new config should use `repos`. Repository clones accept
@@ -188,7 +189,8 @@ merged with `NO_PROXY`. Loopback and metadata hosts always bypass the proxy.
 proxies and curl for SOCKS or when `network.curl` is customized. `network.curl` is the curl
 command, for example `["curl_chrome146"]`, which is useful for sites that reject Node's TLS
 fingerprint. The command inherits the process environment; only point it at a program you trust.
-The proxy applies only to this plugin's requests, never to Pi's model calls.
+The proxy applies only to this plugin's requests, never to Pi's model calls. Repository clones use
+the same proxy decision through git's `http.proxy`.
 
 `ssrf.trustProxyDns` skips the local DNS preflight for hostnames carried by a configured proxy.
 Use it only when the proxy resolves DNS remotely. Literal private IPs and `NO_PROXY` hosts are
@@ -253,8 +255,8 @@ model answer.
 The command runs without a shell, with `DOCUMENT_INPUT`, `DOCUMENT_FILENAME`, `DOCUMENT_MIME`,
 `DOCUMENT_OUTPUT_DIR`, `DOCUMENT_OUTPUT_FILE`, and `DOCUMENT_MAX_PAGES` in the environment. It
 inherits the rest of the process environment, including any API keys, so only configure a command
-you trust. The page limit is advisory for an external command; the plugin cannot enforce it inside a
-program it does not control. Output is read from `{outputFile}`, then the largest `.md`/`.txt`/`.csv`/`.tsv` file
+you trust. `documents.commandTimeoutSeconds` defaults to 120. The page limit is advisory for an
+external command; the plugin cannot enforce it inside a program it does not control. Output is read from `{outputFile}`, then the largest `.md`/`.txt`/`.csv`/`.tsv` file
 under `{outputDir}`, then stdout, unless `documents.commandOutput` is set to `"stdout"`, `"file"`,
 or `"dir"`.
 
@@ -361,8 +363,8 @@ rm -rf ~/.pi/agent/webtools-cache
   other reserved addresses are refused. `ssrf.allowRanges` exempts specific CIDR ranges, such as the
   fake-IP range many transparent proxies use.
 - Every redirect is validated again. Text responses are capped at `fetch.maxBytes` (5 MB by default).
-  When document extraction is enabled, the read cap is raised to `documents.maxMB` (20 MB) so
-  documents can be fetched. Requests time out after 30 seconds.
+  With document extraction enabled, fetches use `documents.maxMB` (20 MB) as the read cap.
+  Requests time out after 30 seconds.
 - Proxying is supported through `network.proxy`; authenticated fetches use static headers from
   `auth` profiles. The plugin does not read browser cookie databases and has no MCP server.
 - No curator, no AI summary, no `answer` or `extract` mode, no YouTube or local video, no repository

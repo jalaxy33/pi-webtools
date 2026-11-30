@@ -14,6 +14,7 @@ export async function tryFallbacks(url: string, config: Config, signal: AbortSig
 	} catch {
 		return null;
 	}
+	if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) return null;
 	const remoteAllowed = await isPublicHost(parsed.hostname, config);
 	for (const provider of config.fetch.providers) {
 		if (provider === "http") continue;

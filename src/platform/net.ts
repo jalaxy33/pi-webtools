@@ -95,6 +95,9 @@ export async function assertUrlAllowed(url: URL, config: Config): Promise<void> 
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
 		throw new Error(`Unsupported URL scheme: ${url.protocol}`);
 	}
+	if (url.username || url.password) {
+		throw new Error("URLs with credentials are not supported");
+	}
 	const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
 	if (!hostname) throw new Error("URL has no hostname");
 	const proxy = resolveProxy(url, config).proxy;

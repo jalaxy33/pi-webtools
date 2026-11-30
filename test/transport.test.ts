@@ -10,6 +10,15 @@ test("uses the configured proxy and bypasses its noProxy list", () => {
 	expect(resolveProxy(new URL("https://docs.example.com/"), config).proxy).toBeNull();
 });
 
+test("NO_PROXY matches default and explicit ports", () => {
+	const config = defaults();
+	config.network.proxy = "http://127.0.0.1:7890";
+	config.network.noProxy = ["example.com:443"];
+	expect(resolveProxy(new URL("https://example.com/"), config).proxy).toBeNull();
+	expect(resolveProxy(new URL("http://example.com/"), config).proxy).not.toBeNull();
+	expect(resolveProxy(new URL("https://example.com:8443/"), config).proxy).not.toBeNull();
+});
+
 test("an empty proxy disables environment proxying", () => {
 	const config = defaults();
 	config.network.proxy = "";

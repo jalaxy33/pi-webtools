@@ -10,7 +10,7 @@ import { extractReadable } from "./html.ts";
 import type { FetchItem } from "./types.ts";
 
 export async function fetchViaHttp(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
-	const maxBytes = Math.max(config.fetch.maxBytes, config.documents.enabled ? config.documents.maxMB * 1024 * 1024 : 0);
+	const maxBytes = config.documents.enabled ? config.documents.maxMB * 1024 * 1024 : config.fetch.maxBytes;
 	const response = await fetchRemote(url, config, {
 		signal,
 		maxBytes,

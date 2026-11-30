@@ -149,5 +149,6 @@ async function isRepository(path: string): Promise<boolean> {
 
 function sanitize(value: string): string {
 	const cleaned = value.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+	if (cleaned === "." || cleaned === "..") return "ref";
 	return cleaned.slice(0, 80) || "ref";
 }

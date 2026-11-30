@@ -59,7 +59,10 @@ export async function runDocumentCommand(input: DocumentInput, config: Config, s
 		const timeout = AbortSignal.timeout(config.documents.commandTimeoutSeconds * 1000);
 		const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 		const result = await spawnCommand(command[0]!, args, outputDir, env, combined);
-		if (result.signalAborted) throw new Error("documents.command was aborted");
+		if (result.signalAborted) {
+			if (timeout.aborted && !signal?.aborted) throw new Error(`documents.command timed out after ${config.documents.commandTimeoutSeconds}s`);
+			throw new Error("documents.command was aborted");
+		}
 		if (result.code !== 0) {
 			const detail = result.stderr.trim() || `exit code ${result.code ?? "unknown"}`;
 			throw new Error(`documents.command failed: ${detail.slice(0, 500)}`);

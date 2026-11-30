@@ -2,6 +2,8 @@ export function normalizeUrl(raw: string): string {
 	const trimmed = raw.trim();
 	if (!trimmed) return trimmed;
 	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+	const scheme = /^([a-z][a-z0-9+.-]*):(?!\/\/)/i.exec(trimmed);
+	if (scheme && !scheme[1]!.includes(".") && !/^\d+(?:[/?#]|$)/.test(trimmed.slice(scheme[0].length))) return trimmed;
 	if (trimmed.startsWith("//")) return `https:${trimmed}`;
 	if (/^[^\s/]+\.[^\s/]+/.test(trimmed)) return `https://${trimmed}`;
 	return trimmed;

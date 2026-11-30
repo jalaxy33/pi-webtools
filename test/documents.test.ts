@@ -94,6 +94,18 @@ test("runs documents.command for a non-PDF document", async () => {
 	});
 });
 
+test("enforces documents.maxMB even when fetch.maxBytes is larger", async () => {
+	const pdf = await readFile(join(import.meta.dir, "fixtures", "sample.pdf"));
+	const large = Buffer.concat([pdf, Buffer.alloc(2 * 1024 * 1024, 0x25)]);
+	await withServer({ "/large.pdf": { body: large, type: "application/pdf" } }, async (baseUrl) => {
+		const c = config(baseUrl);
+		c.fetch.maxBytes = 5 * 1024 * 1024;
+		c.documents.maxMB = 1;
+		const result = await fetchOne(`${baseUrl}/large.pdf`, "readable", c);
+		expect(result.error).toContain("too large");
+	});
+});
+
 test("reports formats the OCR API does not support", async () => {
 	const xlsx = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00]);
 	await withServer({ "/a.xlsx": { body: xlsx, type: XLSX_MIME } }, async (baseUrl) => {

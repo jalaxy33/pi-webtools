@@ -69,6 +69,9 @@ test("parses explicit .git URLs on other hosts", () => {
 	expect(parseRepoUrl("https://www.git.example.com/team/repo.git")).toMatchObject({
 		host: "www.git.example.com", cloneUrl: "https://www.git.example.com/team/repo.git",
 	});
+	expect(parseRepoUrl("https://git.example.com/~team/repo.git")).toMatchObject({
+		owner: "~team", repo: "repo",
+	});
 	expect(parseRepoUrl("https://www.github.com/owner/repo")).toMatchObject({
 		host: "github.com", cloneUrl: "https://github.com/owner/repo.git",
 	});

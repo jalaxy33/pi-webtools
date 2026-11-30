@@ -10,7 +10,8 @@ const PROXY_PROTOCOLS = new Set(["http:", "https:", "socks4:", "socks4a:", "sock
 export function resolveProxy(url: URL, config: Config): ProxyDecision {
 	const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 	if (isAlwaysBypassed(hostname)) return { proxy: null, source: "none" };
-	if (noProxyMatches(hostname, url.port, config)) return { proxy: null, source: "none" };
+	const port = url.port || (url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "");
+	if (noProxyMatches(hostname, port, config)) return { proxy: null, source: "none" };
 
 	if (config.network.proxy !== undefined) {
 		if (config.network.proxy === "") return { proxy: null, source: "none" };

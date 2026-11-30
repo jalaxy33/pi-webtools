@@ -39,6 +39,7 @@ export function isProviderAvailable(config: Config, name: ProviderName): boolean
 	const { apiKey, baseUrl } = providerConfig(config, name);
 	if (name === "searxng") return Boolean(baseUrl);
 	if (name === "anysearch") return true;
+	if (name === "firecrawl") return Boolean(apiKey || config.providers.firecrawl?.baseUrl);
 	return Boolean(apiKey);
 }
 

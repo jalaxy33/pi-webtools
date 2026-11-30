@@ -21,3 +21,7 @@ test("allows a configured range", async () => {
 test("rejects non-http schemes", async () => {
 	await expect(assertUrlAllowed(new URL("file:///etc/passwd"), defaults())).rejects.toThrow(/scheme/);
 });
+
+test("rejects URLs with credentials", async () => {
+	await expect(assertUrlAllowed(new URL("https://user:pass@example.com/"), defaults())).rejects.toThrow(/credentials/);
+});
