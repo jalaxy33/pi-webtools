@@ -1,4 +1,4 @@
-import { providerConfig } from "../config.ts";
+import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
 import type { Provider, ProviderRequest } from "./types.ts";
 import { firstText, list, record, requestJson } from "./util.ts";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { defaults } from "../src/config.ts";
-import { runDocumentCommand } from "../src/document-command.ts";
+import { defaults } from "../src/platform/config.ts";
+import { runDocumentCommand } from "../src/documents/command.ts";
 
 test("runs documents.command and reads the output file", async () => {
 	const config = defaults();

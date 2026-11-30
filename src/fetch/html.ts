@@ -17,16 +17,3 @@ export async function extractReadable(html: string, url: string): Promise<Readab
 		content,
 	};
 }
-
-export function titleFromText(text: string, url: string): string {
-	const heading = text.match(/^#{1,2}\s+(.+)$/m)?.[1]?.replace(/\*+/g, "").trim();
-	if (heading) return heading;
-	try {
-		const pathname = new URL(url).pathname;
-		const name = pathname.split("/").filter(Boolean).pop();
-		if (name) return decodeURIComponent(name);
-	} catch {
-		// Fall through to the raw URL.
-	}
-	return url;
-}

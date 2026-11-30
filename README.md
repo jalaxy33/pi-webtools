@@ -383,6 +383,19 @@ instead. Old `pdf` settings map to `documents`: `pdf.maxSizeMB` → `documents.m
 new config should use `documents`. If both are present, `documents` wins. The old Datalab, Gemini, and self-hosted PDF endpoints are not
 built in; use `documents.command` for a local CLI and `documents.ocr` for DeepSeek OCR.
 
+## Source layout
+
+- `src/platform/` — config, cache, auth headers, network transport, proxy, curl.
+- `src/search/` — search use case and provider adapters.
+- `src/fetch/` — URL use case, HTTP/HTML, fallback readers, GitHub.
+- `src/documents/` — format detection, local PDF, `documents.command`, OCR providers.
+- `src/shared/` — text and URL helpers.
+- `src/tool/` — output formatting for the Pi tools.
+- `index.ts` — Pi entry: tool schemas and registration.
+
+Features expose a small public surface through their `index.ts`; concrete providers stay inside
+their feature. `platform/` does not import features, and `shared/` imports nothing local.
+
 ## Development
 
 ```bash

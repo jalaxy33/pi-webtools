@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { defaults } from "../src/config.ts";
-import { assertUrlAllowed } from "../src/http.ts";
+import { defaults } from "../src/platform/config.ts";
+import { assertUrlAllowed } from "../src/platform/net.ts";
 
 test("blocks loopback addresses", async () => {
 	await expect(assertUrlAllowed(new URL("http://127.0.0.1/"), defaults())).rejects.toThrow(/non-public/);

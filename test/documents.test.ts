@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { defaults } from "../src/config.ts";
-import { detectDocument } from "../src/documents.ts";
-import { fetchOne } from "../src/fetch.ts";
+import { defaults } from "../src/platform/config.ts";
+import { detectDocument } from "../src/documents/detect.ts";
+import { fetchOne } from "../src/fetch/index.ts";
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

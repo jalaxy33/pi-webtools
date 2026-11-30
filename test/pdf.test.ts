@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { extractPdfText } from "../src/pdf.ts";
-import { documentTitle } from "../src/documents.ts";
+import { extractPdfText } from "../src/documents/local-pdf.ts";
+import { documentTitle } from "../src/shared/text.ts";
 
 test("extracts page markers and leaves the caller's bytes usable", async () => {
 	const bytes = await readFile(join(import.meta.dir, "fixtures", "sample.pdf"));

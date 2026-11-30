@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import http from "node:http";
-import { defaults } from "../src/config.ts";
-import { recognizeDocument } from "../src/deepseek-ocr.ts";
+import { defaults } from "../src/platform/config.ts";
+import { recognizeDocument } from "../src/documents/deepseek-ocr.ts";
 
 async function withServer(
 	handler: (body: Buffer, res: http.ServerResponse) => void,

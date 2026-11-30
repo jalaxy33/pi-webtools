@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { defaults } from "../src/config.ts";
-import { assertAuthUrl, authHeaders, resolveAuthProfile } from "../src/auth.ts";
+import { defaults } from "../src/platform/config.ts";
+import { assertAuthUrl, authHeaders, resolveAuthProfile } from "../src/platform/auth.ts";
 
 const profile = {
 	name: "work",

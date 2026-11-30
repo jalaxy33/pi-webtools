@@ -1,4 +1,5 @@
-import type { FetchItem, SearchQueryResult } from "./types.ts";
+import type { FetchItem } from "../fetch/types.ts";
+import type { SearchQueryResult } from "../search/types.ts";
 
 export function formatSearchOutput(results: SearchQueryResult[], maxChars: number): { text: string; truncated: boolean } {
 	const parts: string[] = [];

@@ -35,6 +35,22 @@ export async function writeCacheFile(config: Config, kind: "pages" | "documents"
 	return target;
 }
 
+export async function saveText(config: Config, kind: "pages" | "documents", key: string, text: string, extension: string): Promise<string | undefined> {
+	try {
+		return await writeCacheFile(config, kind, key, text, extension);
+	} catch {
+		return undefined;
+	}
+}
+
+export async function saveBytes(config: Config, kind: "documents" | "images", key: string, bytes: Uint8Array, extension: string): Promise<string | undefined> {
+	try {
+		return await writeCacheFile(config, kind, key, bytes, extension);
+	} catch {
+		return undefined;
+	}
+}
+
 export function repoCachePath(config: Config, owner: string, repo: string, ref?: string): string {
 	const suffix = ref ? `--${sanitize(ref)}` : "";
 	return join(cacheRoot(config), "repos", owner, `${repo}${suffix}`);

@@ -1,12 +1,11 @@
+import { configPath, type Config } from "../platform/config.ts";
 import {
 	availableProviders,
-	configPath,
 	DEFAULT_PROVIDER_ORDER,
 	isProviderAvailable,
 	PROVIDER_NAMES,
-	type Config,
 	type ProviderName,
-} from "./config.ts";
+} from "../platform/providers.ts";
 import { anysearch } from "./providers/anysearch.ts";
 import { brave } from "./providers/brave.ts";
 import { deepseek } from "./providers/deepseek.ts";

@@ -1,4 +1,5 @@
-import type { Config, ProviderName } from "../config.ts";
+import type { Config } from "../../platform/config.ts";
+import type { ProviderName } from "../../platform/providers.ts";
 import type { Recency, SearchHit } from "../types.ts";
 
 export type DomainFilter = {

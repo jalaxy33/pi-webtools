@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { defaults } from "../src/config.ts";
-import { fetchOne } from "../src/fetch.ts";
+import { defaults } from "../src/platform/config.ts";
+import { fetchOne } from "../src/fetch/index.ts";
 
 async function withHarness(run: (options: { baseUrl: string; ocrCalls: () => number }) => Promise<void>): Promise<void> {
 	const pdf = await readFile(join(import.meta.dir, "fixtures", "scanned.pdf"));

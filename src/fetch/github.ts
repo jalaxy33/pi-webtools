@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { Config } from "./config.ts";
-import { cacheRoot, ensureDir, repoCachePath, touchPath } from "./cache.ts";
+import type { Config } from "../platform/config.ts";
+import { cacheRoot, ensureDir, repoCachePath, touchPath } from "../platform/cache.ts";
 import type { FetchItem } from "./types.ts";
 
 export type GitHubTarget =

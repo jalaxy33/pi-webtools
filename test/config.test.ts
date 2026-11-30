@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig } from "../src/platform/config.ts";
 
 async function withConfig(value: unknown, run: (path: string) => Promise<void>): Promise<void> {
 	const dir = await mkdtemp("/tmp/pi-webtools-config-");

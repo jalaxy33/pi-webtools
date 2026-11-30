@@ -1,33 +1,5 @@
 import { extname } from "node:path";
-import type { Config } from "./config.ts";
-import { runDocumentCommand } from "./document-command.ts";
-import { recognizeDocument, type OcrInput } from "./deepseek-ocr.ts";
-import { extractPdfText } from "./pdf.ts";
-
-export type DocumentKind =
-	| "pdf"
-	| "docx"
-	| "doc"
-	| "pptx"
-	| "ppt"
-	| "xlsx"
-	| "xls"
-	| "epub"
-	| "mobi"
-	| "image";
-
-export type DetectedDocument = {
-	kind: DocumentKind;
-	mimeType: string;
-	extension: string;
-	filename: string;
-};
-
-export type DocumentResult = {
-	text: string;
-	provider: string;
-	pages?: number;
-};
+import type { DetectedDocument, DocumentKind } from "./types.ts";
 
 const MIME_BY_KIND: Record<DocumentKind, string> = {
 	pdf: "application/pdf",
@@ -119,94 +91,6 @@ export function isOcrSupported(kind: DocumentKind): boolean {
 	return OCR_KINDS.includes(kind);
 }
 
-export async function extractDocument(
-	detected: DetectedDocument,
-	bytes: Uint8Array,
-	config: Config,
-	signal?: AbortSignal,
-	allowOcr = true,
-): Promise<DocumentResult> {
-	const errors: string[] = [];
-	const ocr = config.documents.ocr;
-	const canOcr = allowOcr && ocr.mode !== "off" && isOcrSupported(detected.kind);
-	const input: OcrInput = { bytes, mimeType: detected.mimeType, filename: detected.filename };
-	let text = "";
-
-	if (canOcr && ocr.mode === "always") {
-		try {
-			const result = await recognizeDocument(input, config, signal);
-			return { text: result.text, provider: ocr.provider, pages: result.pages };
-		} catch (error) {
-			if (signal?.aborted) throw error;
-			errors.push(`ocr: ${messageOf(error)}`);
-		}
-	}
-
-	if (detected.kind === "pdf" && config.documents.provider !== "unpdf" && config.documents.command) {
-		try {
-			text = await runDocumentCommand(input, config, signal);
-		} catch (error) {
-			if (signal?.aborted) throw error;
-			errors.push(`command: ${messageOf(error)}`);
-			if (config.documents.provider === "command" && !canOcr) {
-				throw new Error(errors.join("; "));
-			}
-		}
-	}
-
-	if (!text && detected.kind === "pdf" && config.documents.provider !== "command") {
-		try {
-			const pdf = await extractPdfText(bytes, config.documents.maxPages);
-			text = pdf.text;
-			if (text && pdf.truncated) text += `\n\n[Extracted pages 1-${pdf.pages} of ${pdf.totalPages}.]`;
-		} catch (error) {
-			errors.push(`unpdf: ${messageOf(error)}`);
-		}
-	}
-
-	if (!text && detected.kind !== "pdf" && config.documents.command) {
-		try {
-			text = await runDocumentCommand(input, config, signal);
-		} catch (error) {
-			if (signal?.aborted) throw error;
-			errors.push(`command: ${messageOf(error)}`);
-		}
-	}
-
-	if (!text && canOcr && ocr.mode === "fallback") {
-		try {
-			const result = await recognizeDocument(input, config, signal);
-			return { text: result.text, provider: ocr.provider, pages: result.pages };
-		} catch (error) {
-			if (signal?.aborted) throw error;
-			errors.push(`ocr: ${messageOf(error)}`);
-		}
-	}
-
-	if (text) return { text, provider: "local" };
-	const detail = errors.length > 0 ? ` (${errors.join("; ")})` : "";
-	if (!isOcrSupported(detected.kind)) {
-		throw new Error(`${detected.kind.toUpperCase()} parsing needs documents.command; the OCR API does not support this format${detail}`);
-	}
-	if (!config.documents.command && (!allowOcr || ocr.mode === "off")) {
-		throw new Error(`${detected.kind.toUpperCase()} parsing needs documents.command or documents.ocr${detail}`);
-	}
-	throw new Error(`No text extracted from ${detected.kind}${detail}`);
-}
-
-export function documentTitle(text: string, url: string): string {
-	const line = text
-		.split("\n")
-		.map((entry) => entry.trim())
-		.find((entry) => entry && !entry.startsWith("<!--"));
-	if (line) return line.replace(/^#+\s*/, "").replace(/\*+/g, "").trim().slice(0, 120);
-	try {
-		return decodeURIComponent(new URL(url).pathname.split("/").filter(Boolean).pop() ?? url);
-	} catch {
-		return url;
-	}
-}
-
 function kindFromBytes(bytes: Uint8Array, serverKind: DocumentKind | undefined): DocumentKind | null {
 	if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return "pdf";
 	if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04])) {
@@ -245,8 +129,4 @@ function filenameFromUrl(url: string): string {
 	} catch {
 		return "";
 	}
-}
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }

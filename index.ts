@@ -1,10 +1,11 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { defaults, loadConfig, type Config } from "./src/config.ts";
-import { fetchContent } from "./src/fetch.ts";
-import { formatFetchOutput, formatSearchOutput } from "./src/output.ts";
-import { searchWeb } from "./src/search.ts";
-import type { FetchItem, FetchMode, SearchQueryResult } from "./src/types.ts";
+import { defaults, loadConfig, type Config } from "./src/platform/config.ts";
+import { fetchContent } from "./src/fetch/index.ts";
+import { formatFetchOutput, formatSearchOutput } from "./src/tool/output.ts";
+import { searchWeb } from "./src/search/index.ts";
+import type { FetchItem, FetchMode } from "./src/fetch/types.ts";
+import type { SearchQueryResult } from "./src/search/types.ts";
 
 const searchOutputSchema = Type.Object({
 	queries: Type.Array(Type.Object({

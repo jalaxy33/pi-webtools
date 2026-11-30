@@ -1,12 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { providerConfig, type Config } from "./config.ts";
-import { fetchWithTransport } from "./transport.ts";
-
-export type OcrInput = {
-	bytes: Uint8Array;
-	mimeType: string;
-	filename: string;
-};
+import type { Config } from "../platform/config.ts";
+import { providerConfig } from "../platform/providers.ts";
+import { fetchWithTransport } from "../platform/transport.ts";
+import type { DocumentInput } from "./types.ts";
 
 export type OcrResult = {
 	text: string;
@@ -18,7 +14,7 @@ export type OcrResult = {
  * file in Files API and does not call a chat model. The purpose field must come
  * before the file field in the multipart body.
  */
-export async function recognizeDocument(input: OcrInput, config: Config, signal?: AbortSignal): Promise<OcrResult> {
+export async function recognizeDocument(input: DocumentInput, config: Config, signal?: AbortSignal): Promise<OcrResult> {
 	if (config.documents.ocr.provider !== "deepseek") {
 		throw new Error(`Unsupported OCR provider: ${config.documents.ocr.provider}`);
 	}
@@ -74,7 +70,7 @@ export async function recognizeDocument(input: OcrInput, config: Config, signal?
 	return { text, pages: totalPages };
 }
 
-function multipartBody(boundary: string, purpose: string, input: OcrInput): Buffer {
+function multipartBody(boundary: string, purpose: string, input: DocumentInput): Buffer {
 	const filename = sanitizeFilename(input.filename);
 	const head = Buffer.from(
 		`--${boundary}\r\n` +

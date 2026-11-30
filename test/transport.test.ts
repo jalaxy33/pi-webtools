@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { defaults } from "../src/config.ts";
-import { resolveProxy, shouldUseCurl } from "../src/transport.ts";
+import { defaults } from "../src/platform/config.ts";
+import { resolveProxy, shouldUseCurl } from "../src/platform/proxy.ts";
 
 test("uses the configured proxy and bypasses its noProxy list", () => {
 	const config = defaults();

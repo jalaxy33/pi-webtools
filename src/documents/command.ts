@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
-import type { Config } from "./config.ts";
-import { cacheRoot, ensureDir } from "./cache.ts";
-import type { OcrInput } from "./deepseek-ocr.ts";
+import type { Config } from "../platform/config.ts";
+import { cacheRoot, ensureDir } from "../platform/cache.ts";
+import type { DocumentInput } from "./types.ts";
 
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
 const MAX_OUTPUT_FILE_BYTES = 10 * 1024 * 1024;
@@ -20,7 +20,7 @@ const MAX_OUTPUT_FILE_BYTES = 10 * 1024 * 1024;
  * The command may print Markdown to stdout, write {outputFile}, or put .md/.txt
  * files under {outputDir}. It runs without a shell.
  */
-export async function runDocumentCommand(input: OcrInput, config: Config, signal?: AbortSignal): Promise<string> {
+export async function runDocumentCommand(input: DocumentInput, config: Config, signal?: AbortSignal): Promise<string> {
 	const command = config.documents.command;
 	if (!command || command.length === 0) throw new Error("documents.command is not configured");
 	const base = join(cacheRoot(config), "documents");

@@ -1,7 +1,8 @@
 import { lookup } from "node:dns/promises";
 import ipaddr from "ipaddr.js";
 import type { Config } from "./config.ts";
-import { fetchWithTransport, resolveProxy } from "./transport.ts";
+import { resolveProxy } from "./proxy.ts";
+import { fetchWithTransport } from "./transport.ts";
 
 export type FetchedResponse = {
 	url: string;

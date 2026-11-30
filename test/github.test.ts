@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseGitHubUrl } from "../src/github.ts";
+import { parseGitHubUrl } from "../src/fetch/github.ts";
 
 test("parses repository URLs", () => {
 	expect(parseGitHubUrl("https://github.com/octocat/Hello-World")).toEqual({ kind: "repo", owner: "octocat", repo: "Hello-World" });
