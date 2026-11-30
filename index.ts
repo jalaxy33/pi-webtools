@@ -66,7 +66,7 @@ export default function webtools(pi: ExtensionAPI) {
 			numResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Per query; default 5" })),
 			recencyFilter: Type.Optional(recencySchema),
 			domainFilter: Type.Optional(Type.Array(Type.String(), { description: "Domain to include, or -domain to exclude" })),
-			provider: Type.Optional(Type.String({ description: "Provider name; omit for the configured default" })),
+			provider: Type.Optional(Type.String({ description: "Provider name; omit for the configured chain" })),
 		}),
 		outputSchema: searchOutputSchema,
 		exposure: startup.exposure,

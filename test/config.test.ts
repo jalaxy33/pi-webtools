@@ -40,7 +40,7 @@ test("parses network, auth, and documents fields", async () => {
 		expect(config.network.transport).toBe("curl");
 		expect(config.auth.work?.headers.Authorization).toBe("Bearer secret");
 		expect(config.auth.work?.cache).toBe("session");
-		expect(config.documents.provider).toBe("command");
+		expect(config.documents.local).toBe("command");
 		expect(config.documents.maxPages).toBe(20);
 		expect(config.documents.command).toEqual(["pdftotext", "{input}", "{outputFile}"]);
 		expect(config.documents.ocr.mode).toBe("fallback");
@@ -115,5 +115,34 @@ test("parses documents with an OCR object", async () => {
 		expect(config.documents.maxPages).toBe(40);
 		expect(config.documents.images).toBe("ocr");
 		expect(config.documents.ocr).toEqual({ provider: "deepseek", mode: "always", purpose: "rich_layout_recognition", timeoutSeconds: 120 });
+	});
+});
+
+test("parses and validates search.providers", async () => {
+	await withConfig({ search: { providers: ["auto", "tavily", "firecrawl"] } }, async (path) => {
+		expect(loadConfig(path).search.providers).toEqual(["auto", "tavily", "firecrawl"]);
+	});
+	for (const providers of [["tavily", "auto"], ["tavily", "tavily"], ["nope"]]) {
+		await withConfig({ search: { providers } }, async (path) => {
+			expect(() => loadConfig(path)).toThrow(/search.providers/);
+		});
+	}
+});
+
+test("maps legacy search provider and fallback to providers", async () => {
+	await withConfig({ search: { provider: "auto", fallback: ["tavily"] } }, async (path) => {
+		expect(loadConfig(path).search.providers).toEqual(["auto", "tavily"]);
+	});
+	await withConfig({ search: { provider: "exa", fallback: ["tavily"] } }, async (path) => {
+		expect(loadConfig(path).search.providers).toEqual(["exa", "tavily"]);
+	});
+	await withConfig({ search: { fallback: ["tavily"] } }, async (path) => {
+		expect(loadConfig(path).search.providers).toEqual(["auto", "tavily"]);
+	});
+});
+
+test("rejects mixing search.providers with legacy search fields", async () => {
+	await withConfig({ search: { providers: ["tavily"], provider: "exa" } }, async (path) => {
+		expect(() => loadConfig(path)).toThrow(/cannot be combined/);
 	});
 });

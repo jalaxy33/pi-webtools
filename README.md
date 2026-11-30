@@ -97,8 +97,7 @@ with `$NAME` or `${NAME}`.
 {
   "exposure": "direct",
   "search": {
-    "provider": "tavily",
-    "fallback": ["firecrawl", "anysearch"],
+    "providers": ["tavily", "firecrawl", "anysearch"],
     "numResults": 5
   },
   "fetch": {
@@ -139,8 +138,11 @@ with `$NAME` or `${NAME}`.
 }
 ```
 
-`search.provider: "auto"` picks the first available provider. The `ssrf.allowRanges` example is the
-fake-IP range used by transparent proxies; leave it out on a normal network.
+`providers` at the top level holds API keys and base URLs; `search.providers` and `fetch.providers`
+are ordered chains. `search.providers` uses the first available entry as primary and later entries
+as fallbacks. Omit it or use an empty array for the default auto order. An `"auto"` first entry means
+"pick the first available default, then try the following names". The `ssrf.allowRanges` example is
+the fake-IP range used by transparent proxies; leave it out on a normal network.
 
 Search providers read their usual environment variables:
 
@@ -154,9 +156,10 @@ Search providers read their usual environment variables:
 | `anysearch` | `ANYSEARCH_API_KEY` | key optional; always available |
 | `searxng` | `SEARXNG_BASE_URL` | set a base URL; no API key |
 
-When `search.provider` is `"auto"`, the first available provider in
+Without `search.providers`, the first available provider in
 `tavily, brave, exa, firecrawl, deepseek, searxng, anysearch` is used. Because AnySearch works
-without a key, the plugin has a working search path out of the box.
+without a key, the plugin has a working search path out of the box. A tool call with an explicit
+`provider` overrides the configured chain for that call; `provider: "auto"` uses it.
 
 `fetch.providers` is the ordered fallback chain. `http` is local extraction. `jina` is a keyless
 hosted reader and `firecrawl` needs a key; both see the target URL, so remove them if the pages are
@@ -213,7 +216,7 @@ the value you need in `headers`, or use a browser tool for pages that require a 
 | TXT / MD / CSV / JSON / XML | text MIME | returned directly |
 | HTML | `text/html` | Defuddle |
 
-`documents.provider` controls the local PDF chain: `auto` (default), `unpdf`, or `command`.
+`documents.local` controls the local PDF chain: `auto` (default), `unpdf`, or `command`.
 
 - `auto`: run `documents.command` when configured, then fall back to `unpdf`.
 - `unpdf`: local PDF text extraction only.
@@ -377,10 +380,12 @@ The old top-level `proxy` becomes `network.proxy`; `fetchContent.curl` becomes `
 `network.transport: "curl"` when you want it for every request. `lockProxy` has no equivalent
 because there is no per-call proxy parameter. `allowBrowserCookies` and
 `authFetch` are not migrated: put the needed token or cookie in an `auth.<name>.headers` entry
-instead. Old `pdf` settings map to `documents`: `pdf.maxSizeMB` → `documents.maxMB`,
-`pdf.maxPages` → `documents.maxPages`, `pdf.command` → `documents.command`, and a string
-`pdf.ocr` becomes `documents.ocr.mode`. The `pdf` section itself is accepted as a legacy alias;
-new config should use `documents`. If both are present, `documents` wins. The old Datalab, Gemini, and self-hosted PDF endpoints are not
+instead. Old `search.provider` + `search.fallback` map to `search.providers`; old
+`documents.provider` / `pdf.provider` map to `documents.local`. Old `pdf` settings map to
+`documents`: `pdf.maxSizeMB` → `documents.maxMB`, `pdf.maxPages` → `documents.maxPages`,
+`pdf.command` → `documents.command`, and a string `pdf.ocr` becomes `documents.ocr.mode`. The
+`pdf` section itself is accepted as a legacy alias; new config should use `documents`. If both
+are present, `documents` wins. The old Datalab, Gemini, and self-hosted PDF endpoints are not
 built in; use `documents.command` for a local CLI and `documents.ocr` for DeepSeek OCR.
 
 ## Source layout

@@ -23,7 +23,7 @@ export type AuthProfile = {
 	cache: "off" | "session";
 };
 
-export type DocumentProvider = "auto" | "unpdf" | "command";
+export type DocumentLocalMode = "auto" | "unpdf" | "command";
 export type DocumentCommandOutput = "auto" | "stdout" | "file" | "dir";
 export type DocumentOcrMode = "off" | "fallback" | "always";
 export type DocumentOcrPurpose = "text_recognition" | "rich_layout_recognition";
@@ -39,8 +39,7 @@ export type DocumentOcrConfig = {
 export type Config = {
 	exposure: Exposure;
 	search: {
-		provider: string;
-		fallback: ProviderName[];
+		providers: Array<ProviderName | "auto">;
 		numResults: number;
 		maxSnippetChars: number;
 		timeoutSeconds: number;
@@ -62,7 +61,7 @@ export type Config = {
 		enabled: boolean;
 		maxMB: number;
 		maxPages: number;
-		provider: DocumentProvider;
+		local: DocumentLocalMode;
 		command?: string[];
 		commandOutput: DocumentCommandOutput;
 		commandTimeoutSeconds: number;
@@ -141,8 +140,7 @@ export function defaults(): Config {
 	return {
 		exposure: "direct",
 		search: {
-			provider: "auto",
-			fallback: [],
+			providers: [],
 			numResults: 5,
 			maxSnippetChars: 500,
 			timeoutSeconds: 30,
@@ -164,7 +162,7 @@ export function defaults(): Config {
 			enabled: true,
 			maxMB: 20,
 			maxPages: 100,
-			provider: "auto",
+			local: "auto",
 			commandOutput: "auto",
 			commandTimeoutSeconds: 120,
 			images: "save",
@@ -208,15 +206,21 @@ function parseConfig(raw: Record<string, unknown>): Config {
 
 	const search = optionalObject(raw.search, "search");
 	if (search) {
-		if (search.provider !== undefined) {
-			if (typeof search.provider !== "string") throw new ConfigError("search.provider must be a string");
-			const provider = search.provider.trim().toLowerCase();
-			if (provider !== "auto" && !PROVIDER_NAMES.includes(provider as ProviderName)) {
+		if (search.providers !== undefined) {
+			if (search.provider !== undefined || search.fallback !== undefined) {
+				throw new ConfigError("search.providers cannot be combined with search.provider or search.fallback");
+			}
+			config.search.providers = searchProviderList(search.providers);
+		} else {
+			const rawProvider = optionalString(search.provider, "search.provider");
+			const legacyProvider = rawProvider?.trim().toLowerCase();
+			if (legacyProvider !== undefined && legacyProvider !== "auto" && !PROVIDER_NAMES.includes(legacyProvider as ProviderName)) {
 				throw new ConfigError(`search.provider must be "auto" or one of: ${PROVIDER_NAMES.join(", ")}`);
 			}
-			config.search.provider = provider;
+			const fallback = search.fallback === undefined ? [] : providerList(search.fallback, "search.fallback");
+			if (legacyProvider === "auto" || (!legacyProvider && fallback.length > 0)) config.search.providers = ["auto", ...fallback];
+			else if (legacyProvider) config.search.providers = [legacyProvider as ProviderName, ...fallback];
 		}
-		if (search.fallback !== undefined) config.search.fallback = providerList(search.fallback, "search.fallback");
 		if (search.numResults !== undefined) config.search.numResults = integer(search.numResults, "search.numResults", 1, 20);
 		if (search.maxSnippetChars !== undefined) config.search.maxSnippetChars = integer(search.maxSnippetChars, "search.maxSnippetChars", 100, 4000);
 		if (search.timeoutSeconds !== undefined) config.search.timeoutSeconds = integer(search.timeoutSeconds, "search.timeoutSeconds", 1, 120);
@@ -292,11 +296,12 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		const maxMB = documentSource.maxMB ?? documentSource.maxSizeMB;
 		if (maxMB !== undefined) config.documents.maxMB = integer(maxMB, `${field}.maxMB`, 1, 50);
 		if (documentSource.maxPages !== undefined) config.documents.maxPages = integer(documentSource.maxPages, `${field}.maxPages`, 1, 1000);
-		if (documentSource.provider !== undefined) {
-			if (documentSource.provider !== "auto" && documentSource.provider !== "unpdf" && documentSource.provider !== "command") {
-				throw new ConfigError(`${field}.provider must be "auto", "unpdf", or "command"`);
+		const local = documentSource.local ?? documentSource.provider;
+		if (local !== undefined) {
+			if (local !== "auto" && local !== "unpdf" && local !== "command") {
+				throw new ConfigError(`${field}.local must be "auto", "unpdf", or "command"`);
 			}
-			config.documents.provider = documentSource.provider;
+			config.documents.local = local;
 		}
 		if (documentSource.command !== undefined) config.documents.command = commandList(documentSource.command, `${field}.command`);
 		if (documentSource.commandOutput !== undefined) {
@@ -318,8 +323,8 @@ function parseConfig(raw: Record<string, unknown>): Config {
 			if (documentSource.ocrProvider !== "deepseek") throw new ConfigError(`${field}.ocrProvider must be "deepseek"`);
 			config.documents.ocr.provider = documentSource.ocrProvider;
 		}
-		if (config.documents.provider === "command" && !config.documents.command) {
-			throw new ConfigError(`${field}.provider "command" requires ${field}.command`);
+		if (config.documents.local === "command" && !config.documents.command) {
+			throw new ConfigError(`${field}.local "command" requires ${field}.command`);
 		}
 		if (config.documents.images === "ocr" && config.documents.ocr.mode === "off") {
 			throw new ConfigError(`${field}.images "ocr" requires ${field}.ocr.mode not to be "off"`);
@@ -357,6 +362,27 @@ function parseConfig(raw: Record<string, unknown>): Config {
 	}
 
 	return config;
+}
+
+function searchProviderList(value: unknown): Array<ProviderName | "auto"> {
+	if (!Array.isArray(value)) throw new ConfigError("search.providers must be an array");
+	const names: Array<ProviderName | "auto"> = [];
+	for (const [index, entry] of value.entries()) {
+		if (typeof entry !== "string") throw new ConfigError("search.providers must contain provider names");
+		const name = entry.trim().toLowerCase();
+		if (name === "auto") {
+			if (index !== 0) throw new ConfigError('search.providers may use "auto" only as the first entry');
+			if (names.includes("auto")) throw new ConfigError('search.providers contains a duplicate: auto');
+			names.push("auto");
+			continue;
+		}
+		if (!PROVIDER_NAMES.includes(name as ProviderName)) {
+			throw new ConfigError(`search.providers contains an unknown provider: ${entry}`);
+		}
+		if (names.includes(name as ProviderName)) throw new ConfigError(`search.providers contains a duplicate: ${name}`);
+		names.push(name as ProviderName);
+	}
+	return names;
 }
 
 function providerList(value: unknown, field: string): ProviderName[] {

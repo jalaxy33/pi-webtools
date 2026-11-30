@@ -45,7 +45,7 @@ export async function searchWeb(queries: string[], params: SearchParams, config:
 	const domains = parseDomainFilter(params.domainFilter);
 	const route = resolveRoute(params.provider, config);
 	if (!route) {
-		const message = `No search provider is configured. Set an API key (for example TAVILY_API_KEY) or search.provider in ${configPath()}. Available: ${availableProviders(config).join(", ") || "none"}`;
+		const message = `No search provider is configured. Set an API key (for example TAVILY_API_KEY) or search.providers in ${configPath()}. Available: ${availableProviders(config).join(", ") || "none"}`;
 		return queries.map((query) => ({ query, provider: "none", results: [], error: message }));
 	}
 
@@ -97,11 +97,18 @@ function resolveRoute(requested: string | undefined, config: Config): Route | nu
 		return { attempts: [name], primary: name };
 	}
 
-	const configured = config.search.provider === "auto" ? null : config.search.provider as ProviderName;
-	const primary = configured ?? DEFAULT_PROVIDER_ORDER.find((name) => isProviderAvailable(config, name)) ?? null;
-	if (!primary) return null;
-	const fallback = config.search.fallback.filter((name) => name !== primary && isProviderAvailable(config, name));
-	return { attempts: [primary, ...fallback], primary };
+	const configured = config.search.providers;
+	const order: ProviderName[] = configured.length === 0
+		? DEFAULT_PROVIDER_ORDER
+		: configured[0] === "auto"
+			? [...DEFAULT_PROVIDER_ORDER, ...configured.slice(1)] as ProviderName[]
+			: configured as ProviderName[];
+	const attempts: ProviderName[] = [];
+	for (const name of order) {
+		if (isProviderAvailable(config, name) && !attempts.includes(name)) attempts.push(name);
+	}
+	const primary = attempts[0];
+	return primary ? { attempts, primary } : null;
 }
 
 function normalizeHits(hits: SearchHit[], domains: DomainFilter, numResults: number, maxSnippetChars: number): SearchHit[] {

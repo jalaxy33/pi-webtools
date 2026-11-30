@@ -33,19 +33,19 @@ export async function extractDocument(
 		}
 	}
 
-	if (detected.kind === "pdf" && config.documents.provider !== "unpdf" && config.documents.command) {
+	if (detected.kind === "pdf" && config.documents.local !== "unpdf" && config.documents.command) {
 		try {
 			text = await runDocumentCommand(input, config, signal);
 		} catch (error) {
 			if (signal?.aborted) throw error;
 			errors.push(`command: ${messageOf(error)}`);
-			if (config.documents.provider === "command" && !canOcr) {
+			if (config.documents.local === "command" && !canOcr) {
 				throw new Error(errors.join("; "));
 			}
 		}
 	}
 
-	if (!text && detected.kind === "pdf" && config.documents.provider !== "command") {
+	if (!text && detected.kind === "pdf" && config.documents.local !== "command") {
 		try {
 			const pdf = await extractPdfText(bytes, config.documents.maxPages);
 			text = pdf.text;
