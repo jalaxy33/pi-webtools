@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import ipaddr from "ipaddr.js";
+import { FetchError } from "../shared/error.ts";
 import type { Config } from "./config.ts";
 import { resolveProxy } from "./proxy.ts";
 import { fetchWithTransport } from "./transport.ts";
@@ -34,7 +35,12 @@ export async function fetchRemote(
 	const timeout = AbortSignal.timeout(timeoutMs);
 	const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 
-	let url = new URL(rawUrl);
+	let url: URL;
+	try {
+		url = new URL(rawUrl);
+	} catch {
+		throw new FetchError("invalid", `Invalid URL: ${rawUrl}`);
+	}
 	const originalOrigin = url.origin;
 	let method = options.method ?? "GET";
 	let body = options.body;
@@ -57,16 +63,16 @@ export async function fetchRemote(
 				},
 			}, config, { maxBytes });
 		} catch (error) {
-			if (timeout.aborted) throw new Error(`Request timed out after ${config.fetch.timeoutSeconds}s`);
-			throw new Error(describeFetchError(error));
+			if (timeout.aborted) throw new FetchError("timeout", `Request timed out after ${config.fetch.timeoutSeconds}s`);
+			throw new FetchError("network", describeFetchError(error));
 		}
 
 		const location = response.headers.get("location");
 		if (REDIRECT_STATUSES.has(response.status) && location) {
-			if (redirects >= MAX_REDIRECTS) throw new Error(`Too many redirects (more than ${MAX_REDIRECTS})`);
+			if (redirects >= MAX_REDIRECTS) throw new FetchError("redirect", `Too many redirects (more than ${MAX_REDIRECTS})`);
 			const next = new URL(location, url);
 			if (options.sameOrigin && next.origin !== originalOrigin) {
-				throw new Error(`Refused cross-origin redirect: ${originalOrigin} -> ${next.origin}`);
+				throw new FetchError("blocked", `Refused cross-origin redirect: ${originalOrigin} -> ${next.origin}`);
 			}
 			if (response.status === 303) {
 				method = "GET";
@@ -93,13 +99,13 @@ export async function fetchRemote(
 
 export async function assertUrlAllowed(url: URL, config: Config): Promise<void> {
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
-		throw new Error(`Unsupported URL scheme: ${url.protocol}`);
+		throw new FetchError("unsupported", `Unsupported URL scheme: ${url.protocol}`);
 	}
 	if (url.username || url.password) {
-		throw new Error("URLs with credentials are not supported");
+		throw new FetchError("credentials", "URLs with credentials are not supported");
 	}
 	const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
-	if (!hostname) throw new Error("URL has no hostname");
+	if (!hostname) throw new FetchError("invalid", "URL has no hostname");
 	const proxy = resolveProxy(url, config).proxy;
 	if (config.ssrf.trustProxyDns && proxy && !ipaddr.isValid(hostname)) return;
 	const addresses = await resolveHost(hostname);
@@ -108,7 +114,7 @@ export async function assertUrlAllowed(url: URL, config: Config): Promise<void> 
 		const normalized = normalizeAddress(address);
 		if (normalized.range() === "unicast") continue;
 		if (allowRanges.some(([prefix, bits]) => normalized.kind() === prefix.kind() && normalized.match(prefix, bits))) continue;
-		throw new Error(`Refusing to fetch a non-public address: ${hostname} resolves to ${normalized.toString()}`);
+		throw new FetchError("blocked", `Refusing to fetch a non-public address: ${hostname} resolves to ${normalized.toString()}`);
 	}
 }
 
@@ -198,7 +204,7 @@ function parseAllowRanges(values: string[]): Array<[ipaddr.IPv4 | ipaddr.IPv6, n
 async function readBodyLimited(response: Response, maxBytes: number): Promise<Uint8Array> {
 	const contentLength = Number(response.headers.get("content-length") ?? "0");
 	if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-		throw new Error(`Response too large (${Math.round(contentLength / 1024 / 1024)}MB, limit ${Math.round(maxBytes / 1024 / 1024)}MB)`);
+		throw new FetchError("too-large", `Response too large (${Math.round(contentLength / 1024 / 1024)}MB, limit ${Math.round(maxBytes / 1024 / 1024)}MB)`);
 	}
 	if (!response.body) return new Uint8Array(await response.arrayBuffer());
 	const reader = response.body.getReader();
@@ -210,7 +216,7 @@ async function readBodyLimited(response: Response, maxBytes: number): Promise<Ui
 		total += value.byteLength;
 		if (total > maxBytes) {
 			await reader.cancel().catch(() => {});
-			throw new Error(`Response too large (limit ${Math.round(maxBytes / 1024 / 1024)}MB)`);
+			throw new FetchError("too-large", `Response too large (limit ${Math.round(maxBytes / 1024 / 1024)}MB)`);
 		}
 		chunks.push(value);
 	}

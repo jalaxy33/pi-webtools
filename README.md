@@ -103,16 +103,17 @@ with `$NAME` or `${NAME}`.
 {
   "exposure": "direct",
   "search": {
-    "providers": ["tavily", "firecrawl", "anysearch"],
+    "engines": ["tavily", "firecrawl", "anysearch"],
+    "auto": false,
     "numResults": 5
   },
   "fetch": {
-    "providers": ["http", "jina", "firecrawl"],
+    "fallbacks": ["jina", "firecrawl"],
     "maxInlineChars": 30000,
     "timeoutSeconds": 30
   },
-  "providers": {
-    "firecrawl": { "baseUrl": "https://api.firecrawl.dev" }
+  "credentials": {
+    "firecrawl": { "baseUrl": "http://127.0.0.1:3002" }
   },
   "network": {
     "transport": "auto"
@@ -144,11 +145,11 @@ with `$NAME` or `${NAME}`.
 }
 ```
 
-`providers` at the top level holds API keys and base URLs; `search.providers` and `fetch.providers`
-are ordered chains. `search.providers` uses the first available entry as primary and later entries
-as fallbacks. Omit it or use an empty array for the default auto order. An `"auto"` first entry means
-"pick the first available default, then try the following names". The `ssrf.allowRanges` example is
-the fake-IP range used by transparent proxies; leave it out on a normal network.
+`credentials` at the top level holds API keys and base URLs. `search.engines` is an ordered list of
+search backends; `search.auto` prepends the default order when true. If `engines` is present and
+`auto` is omitted, the list is treated as explicit (`auto: false`). `fetch.fallbacks` only lists
+hosted readers; local `http` extraction is always tried first. The `ssrf.allowRanges` example is the
+fake-IP range used by transparent proxies; leave it out on a normal network.
 
 Search providers read their usual environment variables:
 
@@ -162,14 +163,15 @@ Search providers read their usual environment variables:
 | `anysearch` | `ANYSEARCH_API_KEY` | key optional; always available |
 | `searxng` | `SEARXNG_BASE_URL` | set a base URL; no API key |
 
-Without `search.providers`, the first available provider in
+With `search.auto: true` (the default when `engines` is absent), the first available provider in
 `tavily, brave, exa, firecrawl, deepseek, searxng, anysearch` is used. Because AnySearch works
 without a key, the plugin has a working search path out of the box. A tool call with an explicit
-`provider` overrides the configured chain for that call; `provider: "auto"` uses it.
+`provider` overrides the configured engines for that call; `provider: "auto"` uses the configured
+list.
 
-`fetch.providers` is the ordered fallback chain. `http` is local extraction. `jina` is a keyless
-hosted reader and `firecrawl` needs a key or a self-hosted base URL; both see the target URL, so
-remove them if the pages are private. `http` is always tried first.
+`fetch.fallbacks` is the ordered hosted-reader fallback list. Local `http` extraction is always
+tried first. `jina` is keyless; `firecrawl` needs a key or a self-hosted base URL. Both see the
+target URL, so remove them if the pages are private.
 
 `repos` controls repository fetching: `enabled`, `timeoutSeconds`, and `refreshHours`. The old
 `github` section is accepted as an alias; new config should use `repos`. Repository clones accept
@@ -298,7 +300,7 @@ sends the document to a model for summarization. The response is not stored in F
   "documents": {
     "local": "auto",
     "ocr": {
-      "provider": "deepseek",
+      "backend": "deepseek",
       "mode": "fallback",
       "purpose": "text_recognition",
       "timeoutSeconds": 180
@@ -311,12 +313,12 @@ sends the document to a model for summarization. The response is not stored in F
   - `off`: never upload a document.
   - `fallback`: upload only when local extraction produced no text.
   - `always`: try OCR first; local extraction remains the fallback.
-- `ocr.provider`: currently `"deepseek"`. The interface leaves room for another OCR adapter later.
+- `ocr.backend`: currently `"deepseek"`. The interface leaves room for another OCR adapter later.
 - `ocr.purpose`: `"text_recognition"` (default) returns plain page text and drops images.
   `"rich_layout_recognition"` keeps layout markers such as `<｜ref｜>` and `<｜box｜>` with
   coordinates; use it only when you need the positions.
 - `ocr.timeoutSeconds`: upload plus recognition budget, default 180.
-- Credentials: `DEEPSEEK_API_KEY` or `providers.deepseek.apiKey` (the same key as DeepSeek search).
+- Credentials: `DEEPSEEK_API_KEY` or `credentials.deepseek.apiKey` (the same key as DeepSeek search).
 - Limits: the API accepts files up to 100 MB and 1,000 pages; the plugin still caps the download at
   `documents.maxMB`. OCR processes the whole upload, and `documents.maxPages` truncates the returned text.
 - Billing and privacy: the OCR API is billed per page (1.5 CNY per 1,000 pages at the time of
@@ -385,17 +387,19 @@ rm ~/.pi/agent/web-search.json
 rm -rf ~/.pi/agent/web-search-cache ~/.pi/agent/pi-web-access
 ```
 
-The mapping is direct for keys and base URLs (`tavilyApiKey` → `providers.tavily.apiKey`,
-`firecrawlBaseUrl` → `providers.firecrawl.baseUrl`, and so on). `maxInlineContentChars` becomes
+The mapping is direct for keys and base URLs (`tavilyApiKey` → `credentials.tavily.apiKey`,
+`firecrawlBaseUrl` → `credentials.firecrawl.baseUrl`, and so on). `maxInlineContentChars` becomes
 `fetch.maxInlineChars`. `ssrf.allowRanges` keeps the same name and meaning.
 
 The old top-level `proxy` becomes `network.proxy`; `fetchContent.curl` becomes `network.curl` with
 `network.transport: "curl"` when you want it for every request. `lockProxy` has no equivalent
 because there is no per-call proxy parameter. `allowBrowserCookies` and
 `authFetch` are not migrated: put the needed token or cookie in an `auth.<name>.headers` entry
-instead. Old `search.provider` + `search.fallback` map to `search.providers`; old
-`documents.provider` / `pdf.provider` map to `documents.local`. The old `github` section maps to
-`repos`. Old `pdf` settings map to `documents`: `pdf.maxSizeMB` → `documents.maxMB`, `pdf.maxPages` → `documents.maxPages`,
+instead. Old `search.provider` + `search.fallback` and `search.providers` map to
+`search.engines` + `search.auto`; old `fetch.providers` maps to `fetch.fallbacks` (`http` is
+dropped); old `documents.provider` / `pdf.provider` map to `documents.local`; old `ocr.provider`
+maps to `ocr.backend`. The old `github` section maps to `repos`; old `providers` maps to
+`credentials`. Old `pdf` settings map to `documents`: `pdf.maxSizeMB` → `documents.maxMB`, `pdf.maxPages` → `documents.maxPages`,
 `pdf.command` → `documents.command`, and a string `pdf.ocr` becomes `documents.ocr.mode`. The
 `pdf` section itself is accepted as a legacy alias; new config should use `documents`. If both
 are present, `documents` wins. The old Datalab, Gemini, and self-hosted PDF endpoints are not
@@ -405,7 +409,8 @@ built in; use `documents.command` for a local CLI and `documents.ocr` for DeepSe
 
 - `src/platform/` — config, cache, auth headers, network transport, proxy, curl.
 - `src/search/` — search use case and provider adapters.
-- `src/fetch/` — URL use case, HTTP/HTML, fallback readers, repository hosts.
+- `src/fetch/` — URL use case, HTTP/HTML, fallback readers.
+- `src/fetch/repo/` — repository URL adapters, clone, and read helpers.
 - `src/documents/` — format detection, local PDF, `documents.command`, OCR providers.
 - `src/shared/` — text and URL helpers.
 - `src/tool/` — output formatting for the Pi tools.

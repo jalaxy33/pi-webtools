@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseRepoUrl } from "../src/fetch/repo.ts";
+import { parseRepoUrl } from "../src/fetch/repo/index.ts";
 
 test("parses GitHub repository, tree, blob, and raw URLs", () => {
 	expect(parseRepoUrl("https://github.com/octocat/Hello-World")).toMatchObject({

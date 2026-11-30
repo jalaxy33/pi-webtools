@@ -2,10 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import ipaddr from "ipaddr.js";
+import { isObject } from "../shared/object.ts";
 import {
-	FETCH_PROVIDER_NAMES,
+	FETCH_FALLBACK_NAMES,
 	PROVIDER_NAMES,
-	type FetchProviderName,
+	type FetchFallbackName,
 	type ProviderConfig,
 	type ProviderName,
 } from "./providers.ts";
@@ -30,7 +31,7 @@ export type DocumentOcrPurpose = "text_recognition" | "rich_layout_recognition";
 export type DocumentImageMode = "save" | "ocr";
 
 export type DocumentOcrConfig = {
-	provider: "deepseek";
+	backend: "deepseek";
 	mode: DocumentOcrMode;
 	purpose: DocumentOcrPurpose;
 	timeoutSeconds: number;
@@ -39,19 +40,20 @@ export type DocumentOcrConfig = {
 export type Config = {
 	exposure: Exposure;
 	search: {
-		providers: Array<ProviderName | "auto">;
+		engines: ProviderName[];
+		auto: boolean;
 		numResults: number;
 		maxSnippetChars: number;
 		timeoutSeconds: number;
 	};
 	fetch: {
-		providers: FetchProviderName[];
+		fallbacks: FetchFallbackName[];
 		maxInlineChars: number;
 		timeoutSeconds: number;
 		maxBytes: number;
 		userAgent: string;
 	};
-	providers: Partial<Record<ProviderName, ProviderConfig>>;
+	credentials: Partial<Record<ProviderName, ProviderConfig>>;
 	repos: {
 		enabled: boolean;
 		timeoutSeconds: number;
@@ -140,19 +142,20 @@ export function defaults(): Config {
 	return {
 		exposure: "direct",
 		search: {
-			providers: [],
+			engines: [],
+			auto: true,
 			numResults: 5,
 			maxSnippetChars: 500,
 			timeoutSeconds: 30,
 		},
 		fetch: {
-			providers: ["http", "jina", "firecrawl"],
+			fallbacks: ["jina", "firecrawl"],
 			maxInlineChars: 30_000,
 			timeoutSeconds: 30,
 			maxBytes: 5 * 1024 * 1024,
 			userAgent: DEFAULT_USER_AGENT,
 		},
-		providers: {},
+		credentials: {},
 		repos: {
 			enabled: true,
 			timeoutSeconds: 60,
@@ -167,7 +170,7 @@ export function defaults(): Config {
 			commandTimeoutSeconds: 120,
 			images: "save",
 			ocr: {
-				provider: "deepseek",
+				backend: "deepseek",
 				mode: "off",
 				purpose: "text_recognition",
 				timeoutSeconds: 180,
@@ -194,7 +197,7 @@ export function defaults(): Config {
 function parseConfig(raw: Record<string, unknown>): Config {
 	const config = defaults();
 	const unknown = Object.keys(raw).find((key) =>
-		!["exposure", "search", "fetch", "providers", "repos", "github", "documents", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
+		!["exposure", "search", "fetch", "credentials", "providers", "repos", "github", "documents", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
 	if (unknown) throw new ConfigError(`unknown key "${unknown}"`);
 
 	if (raw.exposure !== undefined) {
@@ -206,11 +209,19 @@ function parseConfig(raw: Record<string, unknown>): Config {
 
 	const search = optionalObject(raw.search, "search");
 	if (search) {
-		if (search.providers !== undefined) {
+		const legacySearch = search.providers !== undefined || search.provider !== undefined || search.fallback !== undefined;
+		const newSearch = search.engines !== undefined || search.auto !== undefined;
+		if (newSearch) {
+			if (legacySearch) throw new ConfigError("search.engines/search.auto cannot be combined with search.providers/provider/fallback");
+			if (search.engines !== undefined) config.search.engines = engineList(search.engines);
+			config.search.auto = search.auto === undefined ? search.engines === undefined : boolean(search.auto, "search.auto");
+		} else if (search.providers !== undefined) {
 			if (search.provider !== undefined || search.fallback !== undefined) {
 				throw new ConfigError("search.providers cannot be combined with search.provider or search.fallback");
 			}
-			config.search.providers = searchProviderList(search.providers);
+			const providers = searchProviderList(search.providers);
+			config.search.auto = providers.length === 0 || providers[0] === "auto";
+			config.search.engines = (config.search.auto ? providers.slice(providers[0] === "auto" ? 1 : 0) : providers) as ProviderName[];
 		} else {
 			const rawProvider = optionalString(search.provider, "search.provider");
 			const legacyProvider = rawProvider?.trim().toLowerCase();
@@ -218,8 +229,13 @@ function parseConfig(raw: Record<string, unknown>): Config {
 				throw new ConfigError(`search.provider must be "auto" or one of: ${PROVIDER_NAMES.join(", ")}`);
 			}
 			const fallback = search.fallback === undefined ? [] : providerList(search.fallback, "search.fallback");
-			if (legacyProvider === "auto" || (!legacyProvider && fallback.length > 0)) config.search.providers = ["auto", ...fallback];
-			else if (legacyProvider) config.search.providers = [legacyProvider as ProviderName, ...fallback];
+			if (legacyProvider === "auto" || (!legacyProvider && fallback.length > 0)) {
+				config.search.auto = true;
+				config.search.engines = fallback;
+			} else if (legacyProvider) {
+				config.search.auto = false;
+				config.search.engines = [legacyProvider as ProviderName, ...fallback];
+			}
 		}
 		if (search.numResults !== undefined) config.search.numResults = integer(search.numResults, "search.numResults", 1, 20);
 		if (search.maxSnippetChars !== undefined) config.search.maxSnippetChars = integer(search.maxSnippetChars, "search.maxSnippetChars", 100, 4000);
@@ -228,7 +244,12 @@ function parseConfig(raw: Record<string, unknown>): Config {
 
 	const fetch = optionalObject(raw.fetch, "fetch");
 	if (fetch) {
-		if (fetch.providers !== undefined) config.fetch.providers = fetchProviderList(fetch.providers);
+		if (fetch.fallbacks !== undefined) {
+			if (fetch.providers !== undefined) throw new ConfigError("fetch.fallbacks cannot be combined with fetch.providers");
+			config.fetch.fallbacks = fallbackList(fetch.fallbacks);
+		} else if (fetch.providers !== undefined) {
+			config.fetch.fallbacks = legacyFallbackList(fetch.providers);
+		}
 		if (fetch.maxInlineChars !== undefined) config.fetch.maxInlineChars = integer(fetch.maxInlineChars, "fetch.maxInlineChars", 1000, 200_000);
 		if (fetch.timeoutSeconds !== undefined) config.fetch.timeoutSeconds = integer(fetch.timeoutSeconds, "fetch.timeoutSeconds", 1, 300);
 		if (fetch.maxBytes !== undefined) config.fetch.maxBytes = integer(fetch.maxBytes, "fetch.maxBytes", 1024 * 1024, 50 * 1024 * 1024);
@@ -239,16 +260,19 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		}
 	}
 
-	const providers = optionalObject(raw.providers, "providers");
-	if (providers) {
-		for (const [name, value] of Object.entries(providers)) {
+	const credentials = optionalObject(raw.credentials, "credentials");
+	const legacyProviders = optionalObject(raw.providers, "providers");
+	const credentialSource = credentials ?? legacyProviders;
+	if (credentialSource) {
+		const field = credentials ? "credentials" : "providers";
+		for (const [name, value] of Object.entries(credentialSource)) {
 			if (!PROVIDER_NAMES.includes(name as ProviderName)) {
-				throw new ConfigError(`providers.${name} is not a known provider (${PROVIDER_NAMES.join(", ")})`);
+				throw new ConfigError(`${field}.${name} is not a known provider (${PROVIDER_NAMES.join(", ")})`);
 			}
-			if (!isObject(value)) throw new ConfigError(`providers.${name} must be an object`);
-			const apiKey = optionalString(value.apiKey, `providers.${name}.apiKey`);
-			const baseUrl = optionalString(value.baseUrl, `providers.${name}.baseUrl`);
-			config.providers[name as ProviderName] = {
+			if (!isObject(value)) throw new ConfigError(`${field}.${name} must be an object`);
+			const apiKey = optionalString(value.apiKey, `${field}.${name}.apiKey`);
+			const baseUrl = optionalString(value.baseUrl, `${field}.${name}.baseUrl`);
+			config.credentials[name as ProviderName] = {
 				...(apiKey !== undefined ? { apiKey: expandEnv(apiKey) } : {}),
 				...(baseUrl !== undefined ? { baseUrl: trimSlash(expandEnv(baseUrl)) } : {}),
 			};
@@ -324,7 +348,7 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		if (documentSource.ocrTimeoutSeconds !== undefined) config.documents.ocr.timeoutSeconds = integer(documentSource.ocrTimeoutSeconds, `${field}.ocrTimeoutSeconds`, 1, 300);
 		if (documentSource.ocrProvider !== undefined) {
 			if (documentSource.ocrProvider !== "deepseek") throw new ConfigError(`${field}.ocrProvider must be "deepseek"`);
-			config.documents.ocr.provider = documentSource.ocrProvider;
+			config.documents.ocr.backend = documentSource.ocrProvider;
 		}
 		if (config.documents.local === "command" && !config.documents.command) {
 			throw new ConfigError(`${field}.local "command" requires ${field}.command`);
@@ -388,6 +412,20 @@ function searchProviderList(value: unknown): Array<ProviderName | "auto"> {
 	return names;
 }
 
+function engineList(value: unknown): ProviderName[] {
+	if (!Array.isArray(value)) throw new ConfigError("search.engines must be an array");
+	const names: ProviderName[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string" || !PROVIDER_NAMES.includes(entry.trim().toLowerCase() as ProviderName)) {
+			throw new ConfigError(`search.engines contains an unknown provider: ${String(entry)}`);
+		}
+		const name = entry.trim().toLowerCase() as ProviderName;
+		if (names.includes(name)) throw new ConfigError(`search.engines contains a duplicate: ${name}`);
+		names.push(name);
+	}
+	return names;
+}
+
 function providerList(value: unknown, field: string): ProviderName[] {
 	if (!Array.isArray(value)) throw new ConfigError(`${field} must be an array`);
 	const names: ProviderName[] = [];
@@ -402,16 +440,32 @@ function providerList(value: unknown, field: string): ProviderName[] {
 	return names;
 }
 
-function fetchProviderList(value: unknown): FetchProviderName[] {
-	if (!Array.isArray(value) || value.length === 0) throw new ConfigError("fetch.providers must be a non-empty array");
-	const names: FetchProviderName[] = [];
+function fallbackList(value: unknown): FetchFallbackName[] {
+	if (!Array.isArray(value)) throw new ConfigError("fetch.fallbacks must be an array");
+	const names: FetchFallbackName[] = [];
 	for (const entry of value) {
-		if (typeof entry !== "string" || !FETCH_PROVIDER_NAMES.includes(entry.trim().toLowerCase() as FetchProviderName)) {
+		if (typeof entry !== "string" || !FETCH_FALLBACK_NAMES.includes(entry.trim().toLowerCase() as FetchFallbackName)) {
+			throw new ConfigError(`fetch.fallbacks contains an unknown provider: ${String(entry)}`);
+		}
+		const name = entry.trim().toLowerCase() as FetchFallbackName;
+		if (names.includes(name)) throw new ConfigError(`fetch.fallbacks contains a duplicate: ${name}`);
+		names.push(name);
+	}
+	return names;
+}
+
+function legacyFallbackList(value: unknown): FetchFallbackName[] {
+	if (!Array.isArray(value) || value.length === 0) throw new ConfigError("fetch.providers must be a non-empty array");
+	const names: FetchFallbackName[] = [];
+	for (const entry of value) {
+		const name = typeof entry === "string" ? entry.trim().toLowerCase() : "";
+		if (name !== "http" && !FETCH_FALLBACK_NAMES.includes(name as FetchFallbackName)) {
 			throw new ConfigError(`fetch.providers contains an unknown provider: ${String(entry)}`);
 		}
-		const name = entry.trim().toLowerCase() as FetchProviderName;
-		if (names.includes(name)) throw new ConfigError(`fetch.providers contains a duplicate: ${name}`);
-		names.push(name);
+		if (name !== "http" && names.includes(name as FetchFallbackName)) {
+			throw new ConfigError(`fetch.providers contains a duplicate: ${name}`);
+		}
+		if (name !== "http") names.push(name as FetchFallbackName);
 	}
 	return names;
 }
@@ -427,9 +481,10 @@ function parseOcr(value: unknown, field: string, config: Config): void {
 		return;
 	}
 	if (!isObject(value)) throw new ConfigError(`${field}.ocr must be a string or an object`);
-	if (value.provider !== undefined) {
-		if (value.provider !== "deepseek") throw new ConfigError(`${field}.ocr.provider must be "deepseek"`);
-		config.documents.ocr.provider = value.provider;
+	const backend = value.backend ?? value.provider;
+	if (backend !== undefined) {
+		if (backend !== "deepseek") throw new ConfigError(`${field}.ocr.backend must be "deepseek"`);
+		config.documents.ocr.backend = backend;
 	}
 	if (value.mode !== undefined) {
 		if (value.mode !== "off" && value.mode !== "fallback" && value.mode !== "always") throw new ConfigError(`${field}.ocr.mode must be "off", "fallback", or "always"`);
@@ -538,8 +593,4 @@ function integer(value: unknown, field: string, min: number, max: number): numbe
 function boolean(value: unknown, field: string): boolean {
 	if (typeof value !== "boolean") throw new ConfigError(`${field} must be true or false`);
 	return value;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

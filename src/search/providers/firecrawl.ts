@@ -14,7 +14,7 @@ export const firecrawl: Provider = {
 	name: "firecrawl",
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
 		const { apiKey, baseUrl } = providerConfig(request.config, "firecrawl");
-		if (!apiKey && !request.config.providers.firecrawl?.baseUrl) {
+		if (!apiKey && !request.config.credentials.firecrawl?.baseUrl) {
 			throw new Error("Firecrawl API key is not configured");
 		}
 		const body: Record<string, unknown> = {

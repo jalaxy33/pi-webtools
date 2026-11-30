@@ -1,8 +1,10 @@
 import type { Config } from "../../platform/config.ts";
 import { fetchWithTransport } from "../../platform/transport.ts";
+import { isObject } from "../../shared/object.ts";
+import { redact } from "../../shared/text.ts";
 
 export function record(value: unknown): Record<string, unknown> | null {
-	return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+	return isObject(value) ? value : null;
 }
 
 export function text(value: unknown): string {
@@ -72,8 +74,4 @@ function secretFromHeaders(headers: RequestInit["headers"]): string | undefined 
 		value = entries.find(([name]) => ["authorization", "x-subscription-token", "x-api-key"].includes((name ?? "").toLowerCase()))?.[1] as string | undefined;
 	}
 	return value?.replace(/^Bearer\s+/i, "");
-}
-
-function redact(text: string, secret: string | undefined): string {
-	return secret ? text.split(secret).join("[redacted]") : text;
 }

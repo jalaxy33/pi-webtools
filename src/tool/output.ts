@@ -42,35 +42,36 @@ export function formatFetchOutput(items: FetchItem[], maxChars: number): { text:
 			continue;
 		}
 		const available = Math.max(0, remaining - header.length);
-		const content = item.content;
 		if (available <= 0) {
 			truncated = true;
 			parts.push(omission(item, 0));
 			parts.push("");
 			continue;
 		}
-		if (content.length <= available) {
-			parts.push("");
-			parts.push(content);
-			if (item.sourcePath) parts.push(`Source file: ${item.sourcePath}`);
-			remaining -= header.length + content.length;
-		} else {
+		const fitted = fitContent(item, available);
+		parts.push("");
+		parts.push(fitted.text);
+		if (!fitted.truncated && item.sourcePath) parts.push(`Source file: ${item.sourcePath}`);
+		if (fitted.truncated) {
 			truncated = true;
-			let shown = Math.max(0, available - 200);
-			let notice = omission(item, shown);
-			shown = Math.max(0, available - notice.length - 1);
-			notice = omission(item, shown);
-			parts.push("");
-			parts.push(content.slice(0, shown).trimEnd());
-			parts.push("");
-			parts.push(notice);
 			remaining = 0;
+		} else {
+			remaining -= header.length + fitted.used;
 		}
 		parts.push("");
 	}
 
 	const clipped = clip(parts.join("\n").trim(), maxChars + 500);
 	return { text: clipped.text, truncated: truncated || clipped.truncated };
+}
+
+function fitContent(item: FetchItem, available: number): { text: string; used: number; truncated: boolean } {
+	if (item.content.length <= available) return { text: item.content, used: item.content.length, truncated: false };
+	let shown = Math.max(0, available - 200);
+	let notice = omission(item, shown);
+	shown = Math.max(0, available - notice.length - 1);
+	notice = omission(item, shown);
+	return { text: `${item.content.slice(0, shown).trimEnd()}\n\n${notice}`, used: available, truncated: true };
 }
 
 function omission(item: FetchItem, shown: number): string {

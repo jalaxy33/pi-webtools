@@ -6,6 +6,8 @@ import {
 	PROVIDER_NAMES,
 	type ProviderName,
 } from "../platform/providers.ts";
+import { mapLimit } from "../shared/async.ts";
+import { messageOf } from "../shared/error.ts";
 import { anysearch } from "./providers/anysearch.ts";
 import { brave } from "./providers/brave.ts";
 import { deepseek } from "./providers/deepseek.ts";
@@ -37,7 +39,6 @@ export type SearchParams = {
 
 type Route = {
 	attempts: ProviderName[];
-	primary: ProviderName | null;
 };
 
 export async function searchWeb(queries: string[], params: SearchParams, config: Config, signal?: AbortSignal): Promise<SearchQueryResult[]> {
@@ -45,7 +46,7 @@ export async function searchWeb(queries: string[], params: SearchParams, config:
 	const domains = parseDomainFilter(params.domainFilter);
 	const route = resolveRoute(params.provider, config);
 	if (!route) {
-		const message = `No search provider is configured. Set an API key (for example TAVILY_API_KEY) or search.providers in ${configPath()}. Available: ${availableProviders(config).join(", ") || "none"}`;
+		const message = `No search provider is configured. Set an API key (for example TAVILY_API_KEY) or search.engines in ${configPath()}. Available: ${availableProviders(config).join(", ") || "none"}`;
 		return queries.map((query) => ({ query, provider: "none", results: [], error: message }));
 	}
 
@@ -77,7 +78,7 @@ export async function searchWeb(queries: string[], params: SearchParams, config:
 		}
 		return {
 			query,
-			provider: emptyProvider ?? route.primary ?? route.attempts[0] ?? "none",
+			provider: emptyProvider ?? route.attempts[0] ?? "none",
 			results: [],
 			error: errors.join("; ") || "No search provider returned results",
 		};
@@ -94,21 +95,17 @@ function resolveRoute(requested: string | undefined, config: Config): Route | nu
 		if (!isProviderAvailable(config, name)) {
 			throw new Error(`Search provider "${name}" is not configured. Available: ${availableProviders(config).join(", ") || "none"}`);
 		}
-		return { attempts: [name], primary: name };
+		return { attempts: [name] };
 	}
 
-	const configured = config.search.providers;
-	const order: ProviderName[] = configured.length === 0
-		? DEFAULT_PROVIDER_ORDER
-		: configured[0] === "auto"
-			? [...DEFAULT_PROVIDER_ORDER, ...configured.slice(1)] as ProviderName[]
-			: configured as ProviderName[];
+	const order = config.search.auto
+		? [...DEFAULT_PROVIDER_ORDER, ...config.search.engines]
+		: config.search.engines;
 	const attempts: ProviderName[] = [];
 	for (const name of order) {
 		if (isProviderAvailable(config, name) && !attempts.includes(name)) attempts.push(name);
 	}
-	const primary = attempts[0];
-	return primary ? { attempts, primary } : null;
+	return attempts.length > 0 ? { attempts } : null;
 }
 
 function normalizeHits(hits: SearchHit[], domains: DomainFilter, numResults: number, maxSnippetChars: number): SearchHit[] {
@@ -181,22 +178,4 @@ function matches(host: string, domain: string): boolean {
 
 function clamp(value: number, min: number, max: number): number {
 	return Math.min(max, Math.max(min, Math.floor(value)));
-}
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
-async function mapLimit<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-	const results = new Array<R>(items.length);
-	let next = 0;
-	const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-		for (;;) {
-			const index = next++;
-			if (index >= items.length) return;
-			results[index] = await run(items[index]!);
-		}
-	});
-	await Promise.all(workers);
-	return results;
 }

@@ -3,11 +3,13 @@ import type { AuthProfile, Config } from "../platform/config.ts";
 import { assertAuthUrl, authHeaders, resolveAuthProfile } from "../platform/auth.ts";
 import { fetchRemote, isTextContentType } from "../platform/net.ts";
 import { detectDocument } from "../documents/index.ts";
+import { mapLimit } from "../shared/async.ts";
+import { FetchError, isFallbackable, messageOf } from "../shared/error.ts";
 import { titleFromText } from "../shared/text.ts";
 import { isTextExtension, normalizeUrl } from "../shared/url.ts";
-import { errorItem, messageOf } from "./errors.ts";
+import { errorItem } from "./errors.ts";
 import { tryFallbacks } from "./fallback.ts";
-import { fetchRepo, parseRepoUrl } from "./repo.ts";
+import { fetchRepo, parseRepoUrl } from "./repo/index.ts";
 import { fetchViaHttp } from "./http.ts";
 import type { FetchItem, FetchMode } from "./types.ts";
 
@@ -90,20 +92,14 @@ async function fetchReadable(url: string, config: Config, signal?: AbortSignal, 
 		primary = await fetchViaHttp(url, config, signal, auth);
 	} catch (error) {
 		if (signal?.aborted) return errorItem(url, "Aborted");
-		const message = messageOf(error);
-		if (isTerminalFetchError(message)) return errorItem(url, message);
-		failures.push(`http: ${message}`);
+		if (error instanceof FetchError && !isFallbackable(error)) return errorItem(url, messageOf(error));
+		failures.push(`http: ${messageOf(error)}`);
 	}
 	if (auth) return primary ?? errorItem(url, failures.join("; ") || "Could not fetch the URL");
 
 	if (primary) {
 		if (primary.error === null && primary.content.length >= MIN_USEFUL_CHARS) return primary;
-		if (primary.error && (isTerminalFetchError(primary.error) || /^HTTP (?:404|410)\b/.test(primary.error))) return primary;
-		if (primary.error === null && primary.content.trim().length > 0) {
-			const fallback = await tryFallbacks(url, config, signal, failures);
-			if (fallback) return fallback;
-			return primary;
-		}
+		if (primary.error && (primary.status === 404 || primary.status === 410)) return primary;
 		if (primary.error) failures.push(`http: ${primary.error}`);
 	}
 
@@ -111,22 +107,4 @@ async function fetchReadable(url: string, config: Config, signal?: AbortSignal, 
 	if (fallback) return fallback;
 	if (primary) return primary;
 	return errorItem(url, failures.length > 0 ? failures.join("; ") : "Could not fetch the URL");
-}
-
-function isTerminalFetchError(message: string): boolean {
-	return /^(?:Response too large\b|Refusing to fetch\b|Unsupported URL scheme\b|URLs with credentials\b|Invalid URL\b)/i.test(message);
-}
-
-async function mapLimit<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-	const results = new Array<R>(items.length);
-	let next = 0;
-	const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-		for (;;) {
-			const index = next++;
-			if (index >= items.length) return;
-			results[index] = await run(items[index]!);
-		}
-	});
-	await Promise.all(workers);
-	return results;
 }

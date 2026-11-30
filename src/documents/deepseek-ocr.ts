@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
 import type { Config } from "../platform/config.ts";
 import { providerConfig } from "../platform/providers.ts";
 import { fetchWithTransport } from "../platform/transport.ts";
+import { isObject } from "../shared/object.ts";
+import { redact } from "../shared/text.ts";
 import type { DocumentInput } from "./types.ts";
 
 export type OcrResult = {
@@ -15,13 +16,12 @@ export type OcrResult = {
  * before the file field in the multipart body.
  */
 export async function recognizeDocument(input: DocumentInput, config: Config, signal?: AbortSignal): Promise<OcrResult> {
-	if (config.documents.ocr.provider !== "deepseek") {
-		throw new Error(`Unsupported OCR provider: ${config.documents.ocr.provider}`);
+	if (config.documents.ocr.backend !== "deepseek") {
+		throw new Error(`Unsupported OCR backend: ${config.documents.ocr.backend}`);
 	}
 	const { apiKey, baseUrl } = providerConfig(config, "deepseek");
 	if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not configured for document OCR");
-	const boundary = `----pi-webtools-${randomUUID()}`;
-	const body = multipartBody(boundary, config.documents.ocr.purpose, input);
+	const { body, contentType } = await multipartBody(config.documents.ocr.purpose, input);
 	const timeout = AbortSignal.timeout(config.documents.ocr.timeoutSeconds * 1000);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
@@ -29,7 +29,7 @@ export async function recognizeDocument(input: DocumentInput, config: Config, si
 		method: "POST",
 		headers: {
 			"Authorization": `Bearer ${apiKey}`,
-			"Content-Type": `multipart/form-data; boundary=${boundary}`,
+			"Content-Type": contentType,
 			"Content-Length": String(body.byteLength),
 			"Accept": "application/json",
 		},
@@ -70,30 +70,17 @@ export async function recognizeDocument(input: DocumentInput, config: Config, si
 	return { text, pages: totalPages };
 }
 
-function multipartBody(boundary: string, purpose: string, input: DocumentInput): Buffer {
-	const filename = sanitizeFilename(input.filename);
-	const head = Buffer.from(
-		`--${boundary}\r\n` +
-		`Content-Disposition: form-data; name="purpose"\r\n\r\n` +
-		`${purpose}\r\n` +
-		`--${boundary}\r\n` +
-		`Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
-		`Content-Type: ${input.mimeType}\r\n\r\n`,
-		"utf8",
-	);
-	const tail = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
-	return Buffer.concat([head, Buffer.from(input.bytes), tail]);
+async function multipartBody(purpose: string, input: DocumentInput): Promise<{ body: Uint8Array; contentType: string }> {
+	const form = new FormData();
+	form.append("purpose", purpose);
+	form.append("file", new Blob([input.bytes], { type: input.mimeType }), sanitizeFilename(input.filename));
+	const request = new Request("http://localhost", { method: "POST", body: form });
+	const contentType = request.headers.get("content-type");
+	if (!contentType) throw new Error("Could not build the OCR multipart request");
+	return { body: new Uint8Array(await request.arrayBuffer()), contentType };
 }
 
 function sanitizeFilename(value: string): string {
 	const name = value.split(/[\\/]/).pop()?.replace(/["\r\n]/g, "").trim();
 	return name || "document";
-}
-
-function redact(text: string, secret: string): string {
-	return secret ? text.split(secret).join("[redacted]") : text;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

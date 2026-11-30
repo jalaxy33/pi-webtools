@@ -40,10 +40,10 @@ function config(baseUrl: string, ocr: "off" | "fallback" | "always") {
 	config.cache.dir = "/tmp/pi-webtools-test-cache";
 	config.network.proxy = "";
 	config.ssrf.allowRanges = ["127.0.0.1/32"];
-	config.fetch.providers = ["http"];
+	config.fetch.fallbacks = [];
 	config.documents.local = "unpdf";
 	config.documents.ocr.mode = ocr;
-	config.providers.deepseek = { apiKey: "test-key", baseUrl };
+	config.credentials.deepseek = { apiKey: "test-key", baseUrl };
 	return config;
 }
 

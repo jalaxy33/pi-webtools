@@ -6,7 +6,7 @@ function config() {
 	const value = defaults();
 	value.cache.dir = "/tmp/pi-webtools-test-cache";
 	value.network.proxy = "";
-	value.fetch.providers = ["http", "jina", "firecrawl"];
+	value.fetch.fallbacks = ["jina", "firecrawl"];
 	return value;
 }
 

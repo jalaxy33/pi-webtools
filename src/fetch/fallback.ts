@@ -1,10 +1,10 @@
 import type { Config } from "../platform/config.ts";
 import { saveText } from "../platform/cache.ts";
 import { fetchRemote, isPublicHost } from "../platform/net.ts";
-import { providerConfig } from "../platform/providers.ts";
+import { isProviderAvailable, providerConfig } from "../platform/providers.ts";
 import { fetchWithTransport } from "../platform/transport.ts";
+import { messageOf } from "../shared/error.ts";
 import { redact, titleFromText } from "../shared/text.ts";
-import { messageOf } from "./errors.ts";
 import type { FetchItem } from "./types.ts";
 
 export async function tryFallbacks(url: string, config: Config, signal: AbortSignal | undefined, failures: string[]): Promise<FetchItem | null> {
@@ -15,9 +15,9 @@ export async function tryFallbacks(url: string, config: Config, signal: AbortSig
 		return null;
 	}
 	if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) return null;
+	if (config.fetch.fallbacks.length === 0) return null;
 	const remoteAllowed = await isPublicHost(parsed.hostname, config);
-	for (const provider of config.fetch.providers) {
-		if (provider === "http") continue;
+	for (const provider of config.fetch.fallbacks) {
 		if (!remoteAllowed) {
 			failures.push(`${provider}: skipped for a non-public host`);
 			continue;
@@ -29,7 +29,7 @@ export async function tryFallbacks(url: string, config: Config, signal: AbortSig
 				failures.push("jina: empty response");
 			} else if (provider === "firecrawl") {
 				const { apiKey, baseUrl } = providerConfig(config, "firecrawl");
-				if (!baseUrl || (!apiKey && !config.providers.firecrawl?.baseUrl)) {
+				if (!isProviderAvailable(config, "firecrawl")) {
 					failures.push("firecrawl: no API key");
 					continue;
 				}

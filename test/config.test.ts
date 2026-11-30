@@ -107,42 +107,76 @@ test("parses documents with an OCR object", async () => {
 			maxMB: 30,
 			maxPages: 40,
 			images: "ocr",
-			ocr: { provider: "deepseek", mode: "always", purpose: "rich_layout_recognition", timeoutSeconds: 120 },
+			ocr: { backend: "deepseek", mode: "always", purpose: "rich_layout_recognition", timeoutSeconds: 120 },
 		},
 	}, async (path) => {
 		const config = loadConfig(path);
 		expect(config.documents.maxMB).toBe(30);
 		expect(config.documents.maxPages).toBe(40);
 		expect(config.documents.images).toBe("ocr");
-		expect(config.documents.ocr).toEqual({ provider: "deepseek", mode: "always", purpose: "rich_layout_recognition", timeoutSeconds: 120 });
+		expect(config.documents.ocr).toEqual({ backend: "deepseek", mode: "always", purpose: "rich_layout_recognition", timeoutSeconds: 120 });
 	});
 });
 
-test("parses and validates search.providers", async () => {
-	await withConfig({ search: { providers: ["auto", "tavily", "firecrawl"] } }, async (path) => {
-		expect(loadConfig(path).search.providers).toEqual(["auto", "tavily", "firecrawl"]);
+test("parses and validates search.engines and auto", async () => {
+	await withConfig({ search: { engines: ["tavily", "firecrawl"] } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.engines).toEqual(["tavily", "firecrawl"]);
+		expect(config.auto).toBe(false);
 	});
-	for (const providers of [["tavily", "auto"], ["tavily", "tavily"], ["nope"]]) {
-		await withConfig({ search: { providers } }, async (path) => {
-			expect(() => loadConfig(path)).toThrow(/search.providers/);
+	await withConfig({ search: { engines: ["tavily"], auto: true } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.engines).toEqual(["tavily"]);
+		expect(config.auto).toBe(true);
+	});
+	for (const engines of [["tavily", "tavily"], ["nope"], ["auto"]]) {
+		await withConfig({ search: { engines } }, async (path) => {
+			expect(() => loadConfig(path)).toThrow(/search.engines/);
 		});
 	}
 });
 
-test("maps legacy search provider and fallback to providers", async () => {
-	await withConfig({ search: { provider: "auto", fallback: ["tavily"] } }, async (path) => {
-		expect(loadConfig(path).search.providers).toEqual(["auto", "tavily"]);
+test("maps legacy search providers to engines and auto", async () => {
+	await withConfig({ search: { providers: [] } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.auto).toBe(true);
+		expect(config.engines).toEqual([]);
 	});
-	await withConfig({ search: { provider: "exa", fallback: ["tavily"] } }, async (path) => {
-		expect(loadConfig(path).search.providers).toEqual(["exa", "tavily"]);
+	await withConfig({ search: { providers: ["auto", "tavily"] } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.auto).toBe(true);
+		expect(config.engines).toEqual(["tavily"]);
 	});
-	await withConfig({ search: { fallback: ["tavily"] } }, async (path) => {
-		expect(loadConfig(path).search.providers).toEqual(["auto", "tavily"]);
+	await withConfig({ search: { providers: ["tavily", "firecrawl"] } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.auto).toBe(false);
+		expect(config.engines).toEqual(["tavily", "firecrawl"]);
 	});
 });
 
-test("rejects mixing search.providers with legacy search fields", async () => {
+test("maps legacy search provider and fallback to engines and auto", async () => {
+	await withConfig({ search: { provider: "auto", fallback: ["tavily"] } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.auto).toBe(true);
+		expect(config.engines).toEqual(["tavily"]);
+	});
+	await withConfig({ search: { provider: "exa", fallback: ["tavily"] } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.auto).toBe(false);
+		expect(config.engines).toEqual(["exa", "tavily"]);
+	});
+	await withConfig({ search: { fallback: ["tavily"] } }, async (path) => {
+		const config = loadConfig(path).search;
+		expect(config.auto).toBe(true);
+		expect(config.engines).toEqual(["tavily"]);
+	});
+});
+
+test("rejects mixing new and legacy search fields", async () => {
 	await withConfig({ search: { providers: ["tavily"], provider: "exa" } }, async (path) => {
+		expect(() => loadConfig(path)).toThrow(/cannot be combined/);
+	});
+	await withConfig({ search: { engines: ["tavily"], providers: ["exa"] } }, async (path) => {
 		expect(() => loadConfig(path)).toThrow(/cannot be combined/);
 	});
 });
@@ -154,5 +188,28 @@ test("parses repos settings and the legacy github alias", async () => {
 	});
 	await withConfig({ github: { enabled: false, timeoutSeconds: 40, refreshHours: 24 } }, async (path) => {
 		expect(loadConfig(path).repos).toEqual({ enabled: false, timeoutSeconds: 40, refreshHours: 24 });
+	});
+});
+
+test("parses credentials and fetch fallbacks, including legacy names", async () => {
+	await withConfig({
+		credentials: { firecrawl: { baseUrl: "http://127.0.0.1:3002" } },
+		fetch: { fallbacks: ["jina", "firecrawl"] },
+	}, async (path) => {
+		const config = loadConfig(path);
+		expect(config.credentials.firecrawl).toEqual({ baseUrl: "http://127.0.0.1:3002" });
+		expect(config.fetch.fallbacks).toEqual(["jina", "firecrawl"]);
+	});
+	await withConfig({ providers: { tavily: { apiKey: "x" } } }, async (path) => {
+		expect(loadConfig(path).credentials.tavily).toEqual({ apiKey: "x" });
+	});
+	await withConfig({ fetch: { providers: ["http", "jina", "firecrawl"] } }, async (path) => {
+		expect(loadConfig(path).fetch.fallbacks).toEqual(["jina", "firecrawl"]);
+	});
+	await withConfig({ fetch: { fallbacks: [] } }, async (path) => {
+		expect(loadConfig(path).fetch.fallbacks).toEqual([]);
+	});
+	await withConfig({ documents: { ocr: { provider: "deepseek" } } }, async (path) => {
+		expect(loadConfig(path).documents.ocr.backend).toBe("deepseek");
 	});
 });

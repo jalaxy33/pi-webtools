@@ -25,6 +25,4 @@ export type DocumentInput = {
 
 export type DocumentResult = {
 	text: string;
-	provider: string;
-	pages?: number;
 };

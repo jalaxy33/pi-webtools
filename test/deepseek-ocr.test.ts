@@ -31,7 +31,7 @@ test("sends purpose before the file and parses page text", async () => {
 	}, async (baseUrl) => {
 		const config = defaults();
 		config.network.proxy = "";
-		config.providers.deepseek = { apiKey: "test-key", baseUrl };
+		config.credentials.deepseek = { apiKey: "test-key", baseUrl };
 		const result = await recognizeDocument({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config);
 		expect(result.pages).toBe(1);
 		expect(result.text).toBe("<!-- Page 1 -->\n\nhello");
@@ -45,7 +45,7 @@ test("reports an error object in a 200 response", async () => {
 	}, async (baseUrl) => {
 		const config = defaults();
 		config.network.proxy = "";
-		config.providers.deepseek = { apiKey: "test-key", baseUrl };
+		config.credentials.deepseek = { apiKey: "test-key", baseUrl };
 		await expect(recognizeDocument({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config)).rejects.toThrow(/bad document/);
 	});
 });
@@ -64,7 +64,7 @@ test("limits returned OCR pages to documents.maxPages", async () => {
 		const config = defaults();
 		config.network.proxy = "";
 		config.documents.maxPages = 1;
-		config.providers.deepseek = { apiKey: "test-key", baseUrl };
+		config.credentials.deepseek = { apiKey: "test-key", baseUrl };
 		const result = await recognizeDocument({ bytes: new Uint8Array([1, 2, 3]), mimeType: "application/pdf", filename: "document.pdf" }, config);
 		expect(result.text).toContain("first");
 		expect(result.text).not.toContain("second");

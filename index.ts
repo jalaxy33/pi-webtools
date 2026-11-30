@@ -1,6 +1,7 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { defaults, loadConfig, type Config } from "./src/platform/config.ts";
+import { messageOf } from "./src/shared/error.ts";
 import { fetchContent } from "./src/fetch/index.ts";
 import { formatFetchOutput, formatSearchOutput } from "./src/tool/output.ts";
 import { searchWeb } from "./src/search/index.ts";
@@ -238,8 +239,4 @@ function fetchErrorResult(message: string, urls: string[]) {
 		},
 		details: { error: message },
 	};
-}
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }

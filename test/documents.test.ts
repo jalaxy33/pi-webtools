@@ -60,8 +60,8 @@ function config(baseUrl: string) {
 	config.cache.dir = "/tmp/pi-webtools-test-cache";
 	config.network.proxy = "";
 	config.ssrf.allowRanges = ["127.0.0.1/32"];
-	config.fetch.providers = ["http"];
-	config.providers.deepseek = { apiKey: "test-key", baseUrl };
+	config.fetch.fallbacks = [];
+	config.credentials.deepseek = { apiKey: "test-key", baseUrl };
 	return config;
 }
 
