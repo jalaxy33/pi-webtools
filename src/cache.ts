@@ -1,0 +1,109 @@
+import { createHash } from "node:crypto";
+import { mkdir, readdir, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { Config } from "./config.ts";
+
+let pruned = false;
+
+export function cacheRoot(config: Config): string {
+	return config.cache.dir;
+}
+
+export async function ensureDir(path: string): Promise<void> {
+	await mkdir(path, { recursive: true, mode: 0o700 });
+}
+
+export function cacheKey(value: string): string {
+	return createHash("sha256").update(value).digest("hex");
+}
+
+export function cacheFilePath(config: Config, kind: "pages" | "pdf" | "images", key: string, extension: string): string {
+	return join(cacheRoot(config), kind, `${cacheKey(key)}.${extension}`);
+}
+
+export async function writeCacheFile(config: Config, kind: "pages" | "pdf" | "images", key: string, data: string | Uint8Array, extension: string): Promise<string> {
+	const target = cacheFilePath(config, kind, key, extension);
+	await ensureDir(dirname(target));
+	const temp = join(dirname(target), `.${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
+	try {
+		await writeFile(temp, data, { mode: 0o600 });
+		await rename(temp, target);
+	} catch (error) {
+		await unlink(temp).catch(() => {});
+		throw error;
+	}
+	return target;
+}
+
+export function repoCachePath(config: Config, owner: string, repo: string, ref?: string): string {
+	const suffix = ref ? `--${sanitize(ref)}` : "";
+	return join(cacheRoot(config), "repos", owner, `${repo}${suffix}`);
+}
+
+export async function touchPath(path: string): Promise<void> {
+	const now = new Date();
+	await utimes(path, now, now).catch(() => {});
+}
+
+export async function pruneCache(config: Config): Promise<void> {
+	if (pruned) return;
+	pruned = true;
+	const root = cacheRoot(config);
+	const fileCutoff = Date.now() - config.cache.ttlHours * 3_600_000;
+	const repoCutoff = Date.now() - config.cache.repoTtlDays * 86_400_000;
+
+	for (const kind of ["pages", "pdf", "images"] as const) {
+		const dir = join(root, kind);
+		let names: string[];
+		try {
+			names = await readdir(dir);
+		} catch {
+			continue;
+		}
+		for (const name of names) {
+			const path = join(dir, name);
+			try {
+				const info = await stat(path);
+				if (info.isFile() && info.mtimeMs < fileCutoff) await unlink(path);
+			} catch {
+				// Another process may have removed it first.
+			}
+		}
+	}
+
+	const repos = join(root, "repos");
+	let owners: string[];
+	try {
+		owners = await readdir(repos);
+	} catch {
+		return;
+	}
+	for (const owner of owners) {
+		const ownerDir = join(repos, owner);
+		let names: string[];
+		try {
+			names = await readdir(ownerDir);
+		} catch {
+			continue;
+		}
+		for (const name of names) {
+			const repoDir = join(ownerDir, name);
+			try {
+				const info = await stat(repoDir);
+				if (info.isDirectory() && info.mtimeMs < repoCutoff) await rm(repoDir, { recursive: true, force: true });
+			} catch {
+				// Ignore races with another Pi process.
+			}
+		}
+		try {
+			if ((await readdir(ownerDir)).length === 0) await rm(ownerDir, { recursive: true, force: true });
+		} catch {
+			// Ignore races.
+		}
+	}
+}
+
+function sanitize(value: string): string {
+	const cleaned = value.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+	return cleaned.slice(0, 80) || "ref";
+}

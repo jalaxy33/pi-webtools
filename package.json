@@ -1,0 +1,65 @@
+{
+  "name": "@jalaxy33/pi-webtools",
+  "version": "0.1.0",
+  "description": "Web search and page, PDF, and GitHub repo fetching for Pi. Two tools, no curator, no video.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": [
+    "index.ts",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "web-search",
+    "fetch",
+    "github",
+    "pdf"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jalaxy33/pi-webtools.git"
+  },
+  "homepage": "https://github.com/jalaxy33/pi-webtools",
+  "bugs": {
+    "url": "https://github.com/jalaxy33/pi-webtools/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "defuddle": "^0.19.3",
+    "ipaddr.js": "^2.2.0",
+    "linkedom": "^0.18.12",
+    "turndown": "^7.2.0",
+    "unpdf": "^1.9.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.0.4",
+    "@types/bun": "^1.4.5",
+    "@types/node": "^22.10.0",
+    "typebox": "1.3.27",
+    "typescript": "^5.7.0"
+  }
+}
