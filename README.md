@@ -52,8 +52,9 @@ fetch_content({ url: "https://docs.company.com/page", auth: "work" })
 - Images are saved to the cache by default; `documents.images: "ocr"` runs OCR on them instead.
 - `auth: "<profile>"` sends the headers configured for that profile. It is limited to HTTPS hosts
   in the profile, refuses cross-origin redirects, and never uses the hosted extraction fallbacks.
-- Repository URLs are shallow-cloned into the cache. The result contains the local path, the
-  top-level entries, and the README. Use `read`, `grep`, or `bash` on the local path for the rest.
+- Repository URLs are shallow-cloned into the cache once per repository; other refs become
+  worktrees sharing that object store. The result contains the local path, the top-level entries,
+  and the README. Use `read`, `grep`, or `bash` on the local path for the rest.
   GitHub uses `/tree/<ref>/<path>` and `/blob/<ref>/<path>`; GitLab uses `/-/tree/...` and
   `/-/blob/...`; Bitbucket uses `/src/...` and `/raw/...`; Codeberg/Gitea uses `/src/branch/...`
   and `/raw/branch/...`. Any other public HTTPS host is recognized when the URL ends in `.git`.
@@ -340,7 +341,8 @@ unless `documents.ocr` is enabled.
   documents/<sha256>.<ext>
   documents/<sha256>.md
   images/<sha256>.<ext>
-  repos/<host>/<owner>/<repo>--<ref>/   # ref is omitted for repository root URLs
+  repos/<host>/<owner>/<repo>/          # default branch checkout
+  repos/<host>/<owner>/<repo>/.worktrees/<ref>/   # other refs
 ```
 
 The cache is cleaned by `pi-clear` automatically. To keep the config through a clean, add it to

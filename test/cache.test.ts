@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaults } from "../src/platform/config.ts";
-import { pruneCache } from "../src/platform/cache.ts";
+import { pruneCache, repoCachePath } from "../src/platform/cache.ts";
 
 async function makeRepo(root: string, path: string, ageDays: number): Promise<string> {
 	const repo = join(root, "repos", path);
@@ -12,6 +12,13 @@ async function makeRepo(root: string, path: string, ageDays: number): Promise<st
 	await utimes(repo, when, when);
 	return repo;
 }
+
+test("keeps ref worktrees inside the base repository cache", () => {
+	const config = defaults();
+	config.cache.dir = "/tmp/pi-webtools-cache";
+	expect(repoCachePath(config, "github.com", "owner", "repo")).toBe("/tmp/pi-webtools-cache/repos/github.com/owner/repo");
+	expect(repoCachePath(config, "github.com", "owner", "repo", "main")).toBe("/tmp/pi-webtools-cache/repos/github.com/owner/repo/.worktrees/main");
+});
 
 test("prunes nested repository caches by repository mtime", async () => {
 	const dir = await mkdtemp("/tmp/pi-webtools-cache-");

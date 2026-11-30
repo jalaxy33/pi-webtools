@@ -52,9 +52,9 @@ export async function saveBytes(config: Config, kind: "documents" | "images", ke
 }
 
 export function repoCachePath(config: Config, host: string, owner: string, repo: string, ref?: string): string {
-	const suffix = ref ? `--${sanitize(ref)}` : "";
 	const namespace = owner.split("/").filter(Boolean).map(sanitize);
-	return join(cacheRoot(config), "repos", sanitize(host), ...namespace, `${sanitize(repo)}${suffix}`);
+	const base = join(cacheRoot(config), "repos", sanitize(host), ...namespace, sanitize(repo));
+	return ref ? join(base, ".worktrees", sanitize(ref)) : base;
 }
 
 export async function touchPath(path: string): Promise<void> {

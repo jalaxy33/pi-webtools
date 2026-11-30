@@ -5,7 +5,7 @@ import { git } from "./git.ts";
 import type { RepoTarget } from "./types.ts";
 
 export async function readRepo(target: Extract<RepoTarget, { kind: "repo" }>, repoDir: string): Promise<FetchItem> {
-	const branch = (await git(["rev-parse", "--abbrev-ref", "HEAD"], repoDir)).trim();
+	const branch = target.ref ?? (await git(["rev-parse", "--abbrev-ref", "HEAD"], repoDir)).trim();
 	const entries = await listTree(repoDir, undefined);
 	const readme = await readReadme(repoDir);
 	const lines = [
