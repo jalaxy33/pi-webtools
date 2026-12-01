@@ -2,7 +2,7 @@ import type { AuthProfile, Config } from "./config.ts";
 
 export function resolveAuthProfile(request: string | boolean | undefined, config: Config): AuthProfile | undefined {
 	if (request === undefined || request === false) return undefined;
-	const profiles = Object.values(config.auth);
+	const profiles = Object.values(config.fetch.auth);
 	if (request === true) {
 		if (profiles.length !== 1) {
 			throw new Error(profiles.length === 0
@@ -12,7 +12,7 @@ export function resolveAuthProfile(request: string | boolean | undefined, config
 		return profiles[0];
 	}
 	const name = request.trim();
-	const profile = config.auth[name];
+	const profile = config.fetch.auth[name];
 	if (!profile) {
 		throw new Error(`Unknown auth profile ${JSON.stringify(name)}. Available: ${profiles.map((entry) => entry.name).join(", ") || "none"}`);
 	}

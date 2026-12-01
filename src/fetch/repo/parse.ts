@@ -1,9 +1,10 @@
+import type { RepoLayout } from "../../platform/backends.ts";
 import type { RepoBase, RepoKind, RepoTarget } from "./types.ts";
 
 const NAME = /^[A-Za-z0-9._~+@-]+$/;
 const GITEA_HOSTS = new Set(["codeberg.org", "gitea.com"]);
 
-export function parseRepoUrl(raw: string): RepoTarget | null {
+export function parseRepoUrl(raw: string, layout: RepoLayout = "auto"): RepoTarget | null {
 	let url: URL;
 	try {
 		url = new URL(raw);
@@ -20,12 +21,21 @@ export function parseRepoUrl(raw: string): RepoTarget | null {
 	const segments = pathSegments(url);
 	if (segments.length === 0) return null;
 
-	if (known === "raw.githubusercontent.com") return parseGitHubRaw(url, segments);
-	if (known === "github.com") return parseGitHub(url, cloneHost, segments);
-	if (known === "gitlab.com") return parseGitLab(url, cloneHost, segments);
-	if (known === "bitbucket.org") return parseBitbucket(url, cloneHost, segments);
-	if (GITEA_HOSTS.has(known)) return parseGitea(url, cloneHost, segments);
-	return parseExplicitGit(url, host, segments);
+	if (layout === "auto") {
+		if (known === "raw.githubusercontent.com") return parseGitHubRaw(url, segments);
+		if (known === "github.com") return parseGitHub(url, cloneHost, segments);
+		if (known === "gitlab.com") return parseGitLab(url, cloneHost, segments);
+		if (known === "bitbucket.org") return parseBitbucket(url, cloneHost, segments);
+		if (GITEA_HOSTS.has(known)) return parseGitea(url, cloneHost, segments);
+		return parseExplicitGit(url, host, segments);
+	}
+	switch (layout) {
+		case "github": return known === "raw.githubusercontent.com" ? parseGitHubRaw(url, segments) : parseGitHub(url, cloneHost, segments);
+		case "gitlab": return parseGitLab(url, cloneHost, segments);
+		case "bitbucket": return parseBitbucket(url, cloneHost, segments);
+		case "gitea": return parseGitea(url, cloneHost, segments);
+		case "generic": return parseExplicitGit(url, host, segments);
+	}
 }
 
 function parseGitHub(url: URL, host: string, segments: string[]): RepoTarget | null {
@@ -146,7 +156,6 @@ function makeTarget(
 	if (!ref || !path) return null;
 	return { ...base, kind, ref, path };
 }
-
 
 function canonicalHost(authority: string): string {
 	return authority.toLowerCase().replace(/\.$/, "");

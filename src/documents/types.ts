@@ -25,4 +25,5 @@ export type DocumentInput = {
 
 export type DocumentResult = {
 	text: string;
+	truncated?: boolean;
 };

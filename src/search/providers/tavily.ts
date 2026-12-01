@@ -1,12 +1,10 @@
-import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
-import type { Provider, ProviderRequest } from "./types.ts";
+import { backendSettings, type ProviderRequest, type SearchAdapter } from "./types.ts";
 import { firstText, list, record, requestJson } from "./util.ts";
 
-export const tavily: Provider = {
-	name: "tavily",
+export const tavily: SearchAdapter = {
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
-		const { apiKey, baseUrl } = providerConfig(request.config, "tavily");
+		const { apiKey, baseUrl } = backendSettings(request);
 		if (!apiKey) throw new Error("Tavily API key is not configured");
 		const body: Record<string, unknown> = {
 			query: request.query,

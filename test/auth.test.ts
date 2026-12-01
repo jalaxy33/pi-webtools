@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import { expect } from "./expect.ts";
 import { defaults } from "../src/platform/config.ts";
 import { assertAuthUrl, authHeaders, resolveAuthProfile } from "../src/platform/auth.ts";
 
@@ -11,7 +12,7 @@ const profile = {
 
 test("resolves auth profiles by name and true", () => {
 	const config = defaults();
-	config.auth.work = profile;
+	config.fetch.auth.work = profile;
 	expect(resolveAuthProfile("work", config)).toEqual(profile);
 	expect(resolveAuthProfile(true, config)).toEqual(profile);
 	expect(resolveAuthProfile(false, config)).toBeUndefined();

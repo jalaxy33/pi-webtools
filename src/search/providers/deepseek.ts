@@ -1,19 +1,18 @@
-import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
-import type { Provider, ProviderRequest } from "./types.ts";
-import { firstText, list, record, requestJson } from "./util.ts";
+import { backendSettings, type ProviderRequest, type SearchAdapter } from "./types.ts";
+import { firstText, list, queryWithDomains, record, requestJson } from "./util.ts";
 
 const MAX_QUERY_CHARS = 128;
 const RECENCY_DAYS: Record<string, number> = { day: 1, week: 7, month: 30, year: 365 };
 
-export const deepseek: Provider = {
-	name: "deepseek",
+export const deepseek: SearchAdapter = {
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
-		const { apiKey, baseUrl } = providerConfig(request.config, "deepseek");
+		const { apiKey, baseUrl } = backendSettings(request);
 		if (!apiKey) throw new Error("DeepSeek API key is not configured");
+		const base = queryWithDomains(request.query, request.domains);
 		const query = request.recency
-			? `${request.query} after:${new Date(Date.now() - RECENCY_DAYS[request.recency]! * 86_400_000).toISOString().slice(0, 10)}`
-			: request.query;
+			? `${base} after:${new Date(Date.now() - RECENCY_DAYS[request.recency]! * 86_400_000).toISOString().slice(0, 10)}`
+			: base;
 		if ([...query].length > MAX_QUERY_CHARS) {
 			throw new Error(`DeepSeek accepts at most ${MAX_QUERY_CHARS} characters per query`);
 		}

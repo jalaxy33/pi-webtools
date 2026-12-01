@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import { expect } from "./expect.ts";
 import { defaults } from "../src/platform/config.ts";
 import { assertUrlAllowed } from "../src/platform/net.ts";
 
@@ -14,7 +15,7 @@ test("blocks private and reserved addresses by default", async () => {
 
 test("allows a configured range", async () => {
 	const config = defaults();
-	config.ssrf.allowRanges = ["198.18.0.0/15"];
+	config.network.ssrf.allowRanges = ["198.18.0.0/15"];
 	await expect(assertUrlAllowed(new URL("http://198.18.0.1/"), config)).resolves.toBeUndefined();
 });
 

@@ -1,4 +1,6 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import { expect } from "./expect.ts";
+import { testDir } from "./paths.ts";
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,7 +8,7 @@ import { defaults } from "../src/platform/config.ts";
 import { fetchOne } from "../src/fetch/index.ts";
 
 async function withHarness(run: (options: { baseUrl: string; ocrCalls: () => number }) => Promise<void>): Promise<void> {
-	const pdf = await readFile(join(import.meta.dir, "fixtures", "scanned.pdf"));
+	const pdf = await readFile(join(testDir, "fixtures", "scanned.pdf"));
 	let calls = 0;
 	const server = http.createServer((req, res) => {
 		if (req.url === "/scanned.pdf") {
@@ -37,20 +39,25 @@ async function withHarness(run: (options: { baseUrl: string; ocrCalls: () => num
 
 function config(baseUrl: string, ocr: "off" | "fallback" | "always") {
 	const config = defaults();
-	config.cache.dir = "/tmp/pi-webtools-test-cache";
+	config.cache.dir = "/tmp/pi-web-tools-test-cache";
 	config.network.proxy = "";
-	config.ssrf.allowRanges = ["127.0.0.1/32"];
-	config.fetch.fallbacks = [];
-	config.documents.local = "unpdf";
-	config.documents.ocr.mode = ocr;
-	config.credentials.deepseek = { apiKey: "test-key", baseUrl };
+	config.network.ssrf.allowRanges = ["127.0.0.1/32"];
+	config.fetch.backends = ["local"];
+	config.backends.deepseek!.apiKey = "test-key";
+	config.backends.deepseek!.baseUrl = baseUrl;
+	config.backends.deepseek!.configuredBaseUrl = true;
+	config.documents.extractors = ocr === "off"
+		? [{ backend: "unpdf" }]
+		: ocr === "fallback"
+			? [{ backend: "unpdf" }, { backend: "deepseek" }]
+			: [{ backend: "deepseek" }, { backend: "unpdf" }];
 	return config;
 }
 
-test("does not call OCR when documents.ocr is off", async () => {
+test("does not call OCR when there is no OCR extractor", async () => {
 	await withHarness(async ({ baseUrl, ocrCalls }) => {
 		const result = await fetchOne(`${baseUrl}/scanned.pdf`, "readable", config(baseUrl, "off"));
-		expect(result.error).toContain("needs documents.command or documents.ocr");
+		expect(result.error).toContain("No text extracted from pdf");
 		expect(ocrCalls()).toBe(0);
 	});
 });
@@ -64,7 +71,7 @@ test("falls back to OCR after local extraction finds no text", async () => {
 	});
 });
 
-test("runs OCR first when documents.ocr is always", async () => {
+test("runs OCR first when it is the first extractor", async () => {
 	await withHarness(async ({ baseUrl, ocrCalls }) => {
 		const result = await fetchOne(`${baseUrl}/scanned.pdf`, "readable", config(baseUrl, "always"));
 		expect(result.error).toBeNull();

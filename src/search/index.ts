@@ -1,11 +1,12 @@
 import { configPath, type Config } from "../platform/config.ts";
 import {
-	availableProviders,
-	DEFAULT_PROVIDER_ORDER,
-	isProviderAvailable,
-	PROVIDER_NAMES,
-	type ProviderName,
-} from "../platform/providers.ts";
+	DEFAULT_SEARCH_ENGINES,
+	isBackendAvailable,
+	type ResolvedBackend,
+} from "../platform/backends.ts";
+import { callRemote, isRemoteBackend } from "../backends/index.ts";
+import { pruneCache } from "../platform/cache.ts";
+import { searchHits } from "../backends/protocol.ts";
 import { mapLimit } from "../shared/async.ts";
 import { messageOf } from "../shared/error.ts";
 import { anysearch } from "./providers/anysearch.ts";
@@ -15,10 +16,10 @@ import { exa } from "./providers/exa.ts";
 import { firecrawl } from "./providers/firecrawl.ts";
 import { searxng } from "./providers/searxng.ts";
 import { tavily } from "./providers/tavily.ts";
-import type { Provider } from "./providers/types.ts";
+import type { SearchAdapter } from "./providers/types.ts";
 import type { Recency, SearchHit, SearchQueryResult } from "./types.ts";
 
-const PROVIDERS: Record<ProviderName, Provider> = {
+const ADAPTERS: Record<string, SearchAdapter> = {
 	brave,
 	tavily,
 	exa,
@@ -38,79 +39,138 @@ export type SearchParams = {
 };
 
 type Route = {
-	attempts: ProviderName[];
+	attempts: ResolvedBackend[];
+	multi: boolean;
 };
 
 export async function searchWeb(queries: string[], params: SearchParams, config: Config, signal?: AbortSignal): Promise<SearchQueryResult[]> {
+	await pruneCache(config).catch(() => {});
 	const numResults = clamp(params.numResults ?? config.search.numResults, 1, 20);
 	const domains = parseDomainFilter(params.domainFilter);
 	const route = resolveRoute(params.provider, config);
 	if (!route) {
-		const message = `No search provider is configured. Set an API key (for example TAVILY_API_KEY) or search.engines in ${configPath()}. Available: ${availableProviders(config).join(", ") || "none"}`;
-		return queries.map((query) => ({ query, provider: "none", results: [], error: message }));
+		const message = `No search backend is available. Set an API key (for example TAVILY_API_KEY) or configure search.engines in ${configPath()}.`;
+		return queries.map((query) => ({ query, providers: [], results: [], errors: [{ provider: "none", error: message }] }));
 	}
 
 	return mapLimit(queries, 3, async (query): Promise<SearchQueryResult> => {
-		const errors: string[] = [];
-		let emptyProvider: ProviderName | null = null;
-		for (const name of route.attempts) {
-			if (signal?.aborted) return { query, provider: name, results: [], error: "Aborted" };
+		if (signal?.aborted) return aborted(query);
+		if (route.multi) return searchMany(query, numResults, params.recency, domains, route.attempts, config, signal);
+
+		const errors: Array<{ provider: string; error: string }> = [];
+		for (const backend of route.attempts) {
+			if (signal?.aborted) return aborted(query);
 			try {
-				const hits = await PROVIDERS[name].search({
-					query,
-					numResults,
-					...(params.recency ? { recency: params.recency } : {}),
-					domains,
-					config,
-					...(signal ? { signal } : {}),
-				});
-				const results = normalizeHits(hits, domains, numResults, config.search.maxSnippetChars);
-				if (results.length > 0) return { query, provider: name, results, error: null };
-				emptyProvider ??= name;
-				errors.push(`${name}: no results`);
+				const hits = await invokeSearch(backend, query, numResults, params.recency, domains, config, signal);
+				const results = normalizeHits(hits, domains, numResults, config.search.maxSnippetChars, backend.name);
+				if (results.length > 0) return { query, providers: [backend.name], results, errors };
+				errors.push({ provider: backend.name, error: "no results" });
 			} catch (error) {
-				if (signal?.aborted) return { query, provider: name, results: [], error: "Aborted" };
-				errors.push(`${name}: ${messageOf(error)}`);
+				if (signal?.aborted) return aborted(query);
+				errors.push({ provider: backend.name, error: messageOf(error) });
 			}
 		}
-		if (emptyProvider && errors.every((entry) => entry.endsWith(": no results"))) {
-			return { query, provider: emptyProvider, results: [], error: null };
+		return { query, providers: [], results: [], errors };
+	});
+}
+
+async function searchMany(
+	query: string,
+	numResults: number,
+	recency: Recency | undefined,
+	domains: DomainFilter,
+	backends: ResolvedBackend[],
+	config: Config,
+	signal: AbortSignal | undefined,
+): Promise<SearchQueryResult> {
+	const settled = await Promise.allSettled(backends.map(async (backend) => {
+		const hits = await invokeSearch(backend, query, numResults, recency, domains, config, signal);
+		return { backend, hits };
+	}));
+	const errors: Array<{ provider: string; error: string }> = [];
+	const merged: Array<SearchHit & { provider: string }> = [];
+	const seen = new Set<string>();
+	for (const [index, outcome] of settled.entries()) {
+		const backend = backends[index]!;
+		if (outcome.status === "rejected") {
+			errors.push({ provider: backend.name, error: messageOf(outcome.reason) });
+			continue;
 		}
-		return {
+		const results = normalizeHits(outcome.value.hits, domains, numResults, config.search.maxSnippetChars, backend.name);
+		if (results.length === 0) {
+			errors.push({ provider: backend.name, error: "no results" });
+			continue;
+		}
+		for (const hit of results) {
+			if (seen.has(hit.url)) continue;
+			seen.add(hit.url);
+			merged.push(hit);
+		}
+	}
+	const providers = [...new Set(merged.map((hit) => hit.provider))];
+	return { query, providers, results: merged, errors };
+}
+
+async function invokeSearch(
+	backend: ResolvedBackend,
+	query: string,
+	numResults: number,
+	recency: Recency | undefined,
+	domains: DomainFilter,
+	config: Config,
+	signal?: AbortSignal,
+): Promise<SearchHit[]> {
+	if (isRemoteBackend(backend)) {
+		const data = await callRemote(backend, "search", {
 			query,
-			provider: emptyProvider ?? route.attempts[0] ?? "none",
-			results: [],
-			error: errors.join("; ") || "No search provider returned results",
-		};
+			numResults,
+			...(recency ? { recency } : {}),
+			domains,
+		}, config, { timeoutSeconds: config.search.timeoutSeconds, signal });
+		return searchHits(data, `Backend ${backend.name}`);
+	}
+	const adapter = ADAPTERS[backend.adapter];
+	if (!adapter) throw new Error(`Backend "${backend.name}" has no search implementation`);
+	return adapter.search({
+		query,
+		numResults,
+		...(recency ? { recency } : {}),
+		domains,
+		config,
+		backend,
+		...(signal ? { signal } : {}),
 	});
 }
 
 function resolveRoute(requested: string | undefined, config: Config): Route | null {
 	const explicit = requested?.trim().toLowerCase();
 	if (explicit && explicit !== "auto") {
-		if (!PROVIDER_NAMES.includes(explicit as ProviderName)) {
-			throw new Error(`Unknown search provider "${explicit}". Built-in providers: ${PROVIDER_NAMES.join(", ")}`);
-		}
-		const name = explicit as ProviderName;
-		if (!isProviderAvailable(config, name)) {
-			throw new Error(`Search provider "${name}" is not configured. Available: ${availableProviders(config).join(", ") || "none"}`);
-		}
-		return { attempts: [name] };
+		const backend = config.backends[explicit];
+		if (!backend) throw new Error(`Unknown search backend "${explicit}". Available: ${Object.keys(config.backends).join(", ")}`);
+		if (!backend.capabilities.includes("search")) throw new Error(`Backend "${explicit}" does not support search`);
+		if (!isBackendAvailable(backend)) throw new Error(`Search backend "${explicit}" is not configured`);
+		return { attempts: [backend], multi: false };
 	}
 
-	const order = config.search.auto
-		? [...DEFAULT_PROVIDER_ORDER, ...config.search.engines]
-		: config.search.engines;
-	const attempts: ProviderName[] = [];
-	for (const name of order) {
-		if (isProviderAvailable(config, name) && !attempts.includes(name)) attempts.push(name);
+	const names = config.search.engines.length > 0 ? config.search.engines : DEFAULT_SEARCH_ENGINES;
+	const attempts: ResolvedBackend[] = [];
+	for (const name of names) {
+		const backend = config.backends[name];
+		if (backend && backend.capabilities.includes("search") && isBackendAvailable(backend)) attempts.push(backend);
 	}
-	return attempts.length > 0 ? { attempts } : null;
+	if (attempts.length === 0) return null;
+	return { attempts, multi: config.search.multiEngine };
 }
 
-function normalizeHits(hits: SearchHit[], domains: DomainFilter, numResults: number, maxSnippetChars: number): SearchHit[] {
+function normalizeHits(
+	hits: SearchHit[],
+	domains: DomainFilter,
+	numResults: number,
+	maxSnippetChars: number,
+	provider: string,
+): Array<SearchHit & { provider: string }> {
 	const seen = new Set<string>();
-	const results: SearchHit[] = [];
+	const results: Array<SearchHit & { provider: string }> = [];
 	for (const hit of hits) {
 		let url: URL;
 		try {
@@ -128,11 +188,16 @@ function normalizeHits(hits: SearchHit[], domains: DomainFilter, numResults: num
 			title: hit.title.replace(/\s+/g, " ").trim() || href,
 			url: href,
 			snippet,
+			provider,
 			...(hit.date ? { date: hit.date } : {}),
 		});
 		if (results.length >= numResults) break;
 	}
 	return results;
+}
+
+function aborted(query: string): SearchQueryResult {
+	return { query, providers: [], results: [], errors: [{ provider: "none", error: "Aborted" }] };
 }
 
 type DomainFilter = {

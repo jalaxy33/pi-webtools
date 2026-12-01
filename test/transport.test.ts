@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import { expect } from "./expect.ts";
 import { defaults } from "../src/platform/config.ts";
 import { resolveProxy, shouldUseCurl } from "../src/platform/proxy.ts";
 

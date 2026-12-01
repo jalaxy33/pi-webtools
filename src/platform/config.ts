@@ -1,20 +1,27 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import ipaddr from "ipaddr.js";
-import { isObject } from "../shared/object.ts";
 import {
-	FETCH_FALLBACK_NAMES,
-	PROVIDER_NAMES,
-	type FetchFallbackName,
-	type ProviderConfig,
-	type ProviderName,
-} from "./providers.ts";
+	BUILTINS,
+	BackendError,
+	DEFAULT_DOCUMENT_EXTRACTORS,
+	DEFAULT_FETCH_BACKENDS,
+	DEFAULT_REPOS_BACKENDS,
+	DOCUMENT_FORMATS,
+	isBackendAvailable,
+	resolveBackends,
+	type BackendEntry,
+	type Capability,
+	type CommandSettings,
+	type DocumentFormat,
+	type HttpSettings,
+	type RepoLayout,
+	type ResolvedBackend,
+} from "./backends.ts";
+import { isObject } from "../shared/object.ts";
+
 export type Exposure = "direct" | "codemode" | "deferred";
-
-export const DEFAULT_USER_AGENT =
-	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-
 export type NetworkTransport = "auto" | "undici" | "curl";
 
 export type AuthProfile = {
@@ -24,69 +31,78 @@ export type AuthProfile = {
 	cache: "off" | "session";
 };
 
-export type DocumentLocalMode = "auto" | "unpdf" | "command";
-export type DocumentCommandOutput = "auto" | "stdout" | "file" | "dir";
-export type DocumentOcrMode = "off" | "fallback" | "always";
-export type DocumentOcrPurpose = "text_recognition" | "rich_layout_recognition";
-export type DocumentImageMode = "save" | "ocr";
-
-export type DocumentOcrConfig = {
-	backend: "deepseek";
-	mode: DocumentOcrMode;
-	purpose: DocumentOcrPurpose;
-	timeoutSeconds: number;
+export type DocumentExtractor = {
+	backend: string;
+	formats?: DocumentFormat[];
+	output?: "text" | "layout";
+	maxPages?: number;
+	timeoutSeconds?: number;
 };
 
 export type Config = {
 	exposure: Exposure;
+	maxInlineContentChars: number;
+	maxContentChars: number;
+	backends: Record<string, ResolvedBackend>;
 	search: {
-		engines: ProviderName[];
-		auto: boolean;
+		enabled: boolean;
+		engines: string[];
+		multiEngine: boolean;
 		numResults: number;
 		maxSnippetChars: number;
 		timeoutSeconds: number;
+		maxInlineContentChars?: number;
 	};
 	fetch: {
-		fallbacks: FetchFallbackName[];
-		maxInlineChars: number;
+		enabled: boolean;
+		backends: string[];
 		timeoutSeconds: number;
 		maxBytes: number;
+		maxContentChars?: number;
+		maxInlineContentChars?: number;
 		userAgent: string;
+		auth: Record<string, AuthProfile>;
 	};
-	credentials: Partial<Record<ProviderName, ProviderConfig>>;
 	repos: {
 		enabled: boolean;
+		backends: string[];
 		timeoutSeconds: number;
 		refreshHours: number;
+		mirrors: Record<string, string[]>;
 	};
 	documents: {
 		enabled: boolean;
 		maxMB: number;
 		maxPages: number;
-		local: DocumentLocalMode;
-		command?: string[];
-		commandOutput: DocumentCommandOutput;
-		commandTimeoutSeconds: number;
-		images: DocumentImageMode;
-		ocr: DocumentOcrConfig;
+		maxContentChars?: number;
+		timeoutSeconds: number;
+		unhandled: "save" | "error";
+		extractors: DocumentExtractor[];
 	};
 	network: {
 		proxy?: string;
 		noProxy: string[];
 		transport: NetworkTransport;
 		curl: string[];
+		ssrf: {
+			allowRanges: string[];
+			trustProxyDns: boolean;
+		};
 	};
-	auth: Record<string, AuthProfile>;
 	cache: {
 		dir: string;
-		ttlHours: number;
-		repoTtlDays: number;
-	};
-	ssrf: {
-		allowRanges: string[];
-		trustProxyDns: boolean;
+		retainHours: number;
+		repoRetainDays: number;
+		maxMB: number;
 	};
 };
+
+export const DEFAULT_USER_AGENT =
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+const CAPABILITIES: Capability[] = ["search", "fetch", "documents", "repos"];
+const REPO_LAYOUTS: RepoLayout[] = ["auto", "github", "gitlab", "bitbucket", "gitea", "generic"];
+const TOP_LEVEL_KEYS = ["$schema", "exposure", "maxInlineContentChars", "maxContentChars", "backends", "search", "fetch", "repos", "documents", "network", "cache"];
 
 export class ConfigError extends Error {
 	constructor(message: string) {
@@ -105,20 +121,25 @@ export function configPath(): string {
 }
 
 export function defaultCacheDir(): string {
-	return join(agentDir(), "webtools-cache");
+	const uid = typeof process.getuid === "function" ? process.getuid() : "user";
+	return join(tmpdir(), `pi-web-tools-${uid}`);
 }
 
 export function resolvePath(value: string): string {
-	const expanded = expandEnv(value);
-	if (expanded.startsWith("~/")) return join(homedir(), expanded.slice(2));
-	if (expanded === "~") return homedir();
+	const expanded = value.startsWith("~/") ? join(homedir(), value.slice(2)) : value === "~" ? homedir() : value;
 	return isAbsolute(expanded) ? expanded : resolve(expanded);
 }
 
-export function expandEnv(value: string): string {
-	return value
-		.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => process.env[name] ?? "")
-		.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, name: string) => process.env[name] ?? "");
+export function expandEnv(value: string, field: string): string {
+	return value.replace(/\$(\$|\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g, (_match, token: string, braced?: string, bare?: string) => {
+		if (token === "$") return "$";
+		const name = braced ?? bare ?? "";
+		const resolved = process.env[name];
+		if (resolved === undefined || resolved === "") {
+			throw new ConfigError(`${field} references unset environment variable ${name}`);
+		}
+		return resolved;
+	});
 }
 
 export function loadConfig(path = configPath()): Config {
@@ -134,6 +155,7 @@ export function loadConfig(path = configPath()): Config {
 		return parseConfig(raw);
 	} catch (error) {
 		if (error instanceof ConfigError) throw new ConfigError(`${path}: ${error.message}`);
+		if (error instanceof BackendError) throw new ConfigError(`${path}: ${error.message}`);
 		throw error;
 	}
 }
@@ -141,64 +163,60 @@ export function loadConfig(path = configPath()): Config {
 export function defaults(): Config {
 	return {
 		exposure: "direct",
+		maxInlineContentChars: 30_000,
+		maxContentChars: 2_000_000,
+		backends: resolveBackends({}),
 		search: {
+			enabled: true,
 			engines: [],
-			auto: true,
+			multiEngine: false,
 			numResults: 5,
 			maxSnippetChars: 500,
 			timeoutSeconds: 30,
 		},
 		fetch: {
-			fallbacks: ["jina", "firecrawl"],
-			maxInlineChars: 30_000,
+			enabled: true,
+			backends: [...DEFAULT_FETCH_BACKENDS],
 			timeoutSeconds: 30,
 			maxBytes: 5 * 1024 * 1024,
 			userAgent: DEFAULT_USER_AGENT,
+			auth: {},
 		},
-		credentials: {},
 		repos: {
 			enabled: true,
+			backends: [...DEFAULT_REPOS_BACKENDS],
 			timeoutSeconds: 60,
-			refreshHours: 24 * 7,
+			refreshHours: 168,
+			mirrors: {},
 		},
 		documents: {
 			enabled: true,
 			maxMB: 20,
 			maxPages: 100,
-			local: "auto",
-			commandOutput: "auto",
-			commandTimeoutSeconds: 120,
-			images: "save",
-			ocr: {
-				backend: "deepseek",
-				mode: "off",
-				purpose: "text_recognition",
-				timeoutSeconds: 180,
-			},
+			timeoutSeconds: 120,
+			unhandled: "save",
+			extractors: DEFAULT_DOCUMENT_EXTRACTORS.map((extractor) => ({ ...extractor })),
 		},
 		network: {
 			noProxy: [],
 			transport: "auto",
 			curl: ["curl"],
+			ssrf: { allowRanges: [], trustProxyDns: false },
 		},
-		auth: {},
 		cache: {
 			dir: defaultCacheDir(),
-			ttlHours: 24,
-			repoTtlDays: 7,
-		},
-		ssrf: {
-			allowRanges: [],
-			trustProxyDns: false,
+			retainHours: 24,
+			repoRetainDays: 7,
+			maxMB: 2048,
 		},
 	};
 }
 
 function parseConfig(raw: Record<string, unknown>): Config {
 	const config = defaults();
-	const unknown = Object.keys(raw).find((key) =>
-		!["exposure", "search", "fetch", "credentials", "providers", "repos", "github", "documents", "pdf", "network", "auth", "cache", "ssrf"].includes(key));
+	const unknown = Object.keys(raw).find((key) => !TOP_LEVEL_KEYS.includes(key));
 	if (unknown) throw new ConfigError(`unknown key "${unknown}"`);
+	if (raw.$schema !== undefined && typeof raw.$schema !== "string") throw new ConfigError("$schema must be a string");
 
 	if (raw.exposure !== undefined) {
 		if (raw.exposure !== "direct" && raw.exposure !== "codemode" && raw.exposure !== "deferred") {
@@ -206,325 +224,422 @@ function parseConfig(raw: Record<string, unknown>): Config {
 		}
 		config.exposure = raw.exposure;
 	}
+	if (raw.maxInlineContentChars !== undefined) config.maxInlineContentChars = integer(raw.maxInlineContentChars, "maxInlineContentChars", 1000, 200_000);
+	if (raw.maxContentChars !== undefined) config.maxContentChars = integer(raw.maxContentChars, "maxContentChars", 10_000, 10_000_000);
 
-	const search = optionalObject(raw.search, "search");
-	if (search) {
-		const legacySearch = search.providers !== undefined || search.provider !== undefined || search.fallback !== undefined;
-		const newSearch = search.engines !== undefined || search.auto !== undefined;
-		if (newSearch) {
-			if (legacySearch) throw new ConfigError("search.engines/search.auto cannot be combined with search.providers/provider/fallback");
-			if (search.engines !== undefined) config.search.engines = engineList(search.engines);
-			config.search.auto = search.auto === undefined ? search.engines === undefined : boolean(search.auto, "search.auto");
-		} else if (search.providers !== undefined) {
-			if (search.provider !== undefined || search.fallback !== undefined) {
-				throw new ConfigError("search.providers cannot be combined with search.provider or search.fallback");
-			}
-			const providers = searchProviderList(search.providers);
-			config.search.auto = providers.length === 0 || providers[0] === "auto";
-			config.search.engines = (config.search.auto ? providers.slice(providers[0] === "auto" ? 1 : 0) : providers) as ProviderName[];
-		} else {
-			const rawProvider = optionalString(search.provider, "search.provider");
-			const legacyProvider = rawProvider?.trim().toLowerCase();
-			if (legacyProvider !== undefined && legacyProvider !== "auto" && !PROVIDER_NAMES.includes(legacyProvider as ProviderName)) {
-				throw new ConfigError(`search.provider must be "auto" or one of: ${PROVIDER_NAMES.join(", ")}`);
-			}
-			const fallback = search.fallback === undefined ? [] : providerList(search.fallback, "search.fallback");
-			if (legacyProvider === "auto" || (!legacyProvider && fallback.length > 0)) {
-				config.search.auto = true;
-				config.search.engines = fallback;
-			} else if (legacyProvider) {
-				config.search.auto = false;
-				config.search.engines = [legacyProvider as ProviderName, ...fallback];
-			}
-		}
-		if (search.numResults !== undefined) config.search.numResults = integer(search.numResults, "search.numResults", 1, 20);
-		if (search.maxSnippetChars !== undefined) config.search.maxSnippetChars = integer(search.maxSnippetChars, "search.maxSnippetChars", 100, 4000);
-		if (search.timeoutSeconds !== undefined) config.search.timeoutSeconds = integer(search.timeoutSeconds, "search.timeoutSeconds", 1, 120);
-	}
-
-	const fetch = optionalObject(raw.fetch, "fetch");
-	if (fetch) {
-		if (fetch.fallbacks !== undefined) {
-			if (fetch.providers !== undefined) throw new ConfigError("fetch.fallbacks cannot be combined with fetch.providers");
-			config.fetch.fallbacks = fallbackList(fetch.fallbacks);
-		} else if (fetch.providers !== undefined) {
-			config.fetch.fallbacks = legacyFallbackList(fetch.providers);
-		}
-		if (fetch.maxInlineChars !== undefined) config.fetch.maxInlineChars = integer(fetch.maxInlineChars, "fetch.maxInlineChars", 1000, 200_000);
-		if (fetch.timeoutSeconds !== undefined) config.fetch.timeoutSeconds = integer(fetch.timeoutSeconds, "fetch.timeoutSeconds", 1, 300);
-		if (fetch.maxBytes !== undefined) config.fetch.maxBytes = integer(fetch.maxBytes, "fetch.maxBytes", 1024 * 1024, 50 * 1024 * 1024);
-		if (fetch.userAgent !== undefined) {
-			if (typeof fetch.userAgent !== "string" || !fetch.userAgent.trim()) throw new ConfigError("fetch.userAgent must be a non-empty string");
-			if (/[\r\n]/.test(fetch.userAgent)) throw new ConfigError("fetch.userAgent must not contain a newline");
-			config.fetch.userAgent = fetch.userAgent.trim();
+	if (raw.backends !== undefined) {
+		if (!isObject(raw.backends)) throw new ConfigError("backends must be an object");
+		const entries = parseBackendEntries(raw.backends);
+		try {
+			config.backends = resolveBackends(entries);
+		} catch (error) {
+			throw new ConfigError(error instanceof Error ? error.message : String(error));
 		}
 	}
 
-	const credentials = optionalObject(raw.credentials, "credentials");
-	const legacyProviders = optionalObject(raw.providers, "providers");
-	const credentialSource = credentials ?? legacyProviders;
-	if (credentialSource) {
-		const field = credentials ? "credentials" : "providers";
-		for (const [name, value] of Object.entries(credentialSource)) {
-			if (!PROVIDER_NAMES.includes(name as ProviderName)) {
-				throw new ConfigError(`${field}.${name} is not a known provider (${PROVIDER_NAMES.join(", ")})`);
-			}
-			if (!isObject(value)) throw new ConfigError(`${field}.${name} must be an object`);
-			const apiKey = optionalString(value.apiKey, `${field}.${name}.apiKey`);
-			const baseUrl = optionalString(value.baseUrl, `${field}.${name}.baseUrl`);
-			config.credentials[name as ProviderName] = {
-				...(apiKey !== undefined ? { apiKey: expandEnv(apiKey) } : {}),
-				...(baseUrl !== undefined ? { baseUrl: trimSlash(expandEnv(baseUrl)) } : {}),
-			};
-		}
-	}
-
-	const network = optionalObject(raw.network, "network");
-	if (network) {
-		if (network.proxy !== undefined) {
-			if (typeof network.proxy !== "string") throw new ConfigError("network.proxy must be a string");
-			const proxy = expandEnv(network.proxy).trim();
-			if (proxy) validateProxyUrl(proxy, "network.proxy");
-			config.network.proxy = proxy;
-		}
-		if (network.noProxy !== undefined) config.network.noProxy = stringList(network.noProxy, "network.noProxy", true).map(expandEnv);
-		if (network.transport !== undefined) {
-			if (network.transport !== "auto" && network.transport !== "undici" && network.transport !== "curl") {
-				throw new ConfigError('network.transport must be "auto", "undici", or "curl"');
-			}
-			config.network.transport = network.transport;
-		}
-		if (network.curl !== undefined) config.network.curl = commandList(network.curl, "network.curl");
-	}
-
-	const auth = optionalObject(raw.auth, "auth");
-	if (auth) {
-		for (const [name, value] of Object.entries(auth)) {
-			config.auth[name] = parseAuthProfile(name, value);
-		}
-	}
-
-	const repos = optionalObject(raw.repos, "repos");
-	const legacyGithub = optionalObject(raw.github, "github");
-	const repoSource = repos ?? legacyGithub;
-	if (repoSource) {
-		const field = repos ? "repos" : "github";
-		if (repoSource.enabled !== undefined) config.repos.enabled = boolean(repoSource.enabled, `${field}.enabled`);
-		if (repoSource.timeoutSeconds !== undefined) config.repos.timeoutSeconds = integer(repoSource.timeoutSeconds, `${field}.timeoutSeconds`, 5, 600);
-		if (repoSource.refreshHours !== undefined) config.repos.refreshHours = integer(repoSource.refreshHours, `${field}.refreshHours`, 1, 24 * 365);
-	}
-
-	const documents = optionalObject(raw.documents, "documents");
-	const legacyPdf = optionalObject(raw.pdf, "pdf");
-	const documentSource = documents ?? legacyPdf;
-	if (documentSource) {
-		const field = documents ? "documents" : "pdf";
-		if (documentSource.enabled !== undefined) config.documents.enabled = boolean(documentSource.enabled, `${field}.enabled`);
-		const maxMB = documentSource.maxMB ?? documentSource.maxSizeMB;
-		if (maxMB !== undefined) config.documents.maxMB = integer(maxMB, `${field}.maxMB`, 1, 50);
-		if (documentSource.maxPages !== undefined) config.documents.maxPages = integer(documentSource.maxPages, `${field}.maxPages`, 1, 1000);
-		const local = documentSource.local ?? documentSource.provider;
-		if (local !== undefined) {
-			if (local !== "auto" && local !== "unpdf" && local !== "command") {
-				throw new ConfigError(`${field}.local must be "auto", "unpdf", or "command"`);
-			}
-			config.documents.local = local;
-		}
-		if (documentSource.command !== undefined) config.documents.command = commandList(documentSource.command, `${field}.command`);
-		if (documentSource.commandOutput !== undefined) {
-			if (documentSource.commandOutput !== "auto" && documentSource.commandOutput !== "stdout" && documentSource.commandOutput !== "file" && documentSource.commandOutput !== "dir") {
-				throw new ConfigError(`${field}.commandOutput must be "auto", "stdout", "file", or "dir"`);
-			}
-			config.documents.commandOutput = documentSource.commandOutput;
-		}
-		if (documentSource.commandTimeoutSeconds !== undefined) config.documents.commandTimeoutSeconds = integer(documentSource.commandTimeoutSeconds, `${field}.commandTimeoutSeconds`, 1, 600);
-		if (documentSource.images !== undefined) {
-			if (documentSource.images !== "save" && documentSource.images !== "ocr") throw new ConfigError(`${field}.images must be "save" or "ocr"`);
-			config.documents.images = documentSource.images;
-		}
-		if (documentSource.ocr !== undefined) parseOcr(documentSource.ocr, field, config);
-		// Legacy flat fields from the pdf section.
-		if (documentSource.ocrPurpose !== undefined) parseOcrPurpose(documentSource.ocrPurpose, `${field}.ocrPurpose`, config);
-		if (documentSource.ocrTimeoutSeconds !== undefined) config.documents.ocr.timeoutSeconds = integer(documentSource.ocrTimeoutSeconds, `${field}.ocrTimeoutSeconds`, 1, 300);
-		if (documentSource.ocrProvider !== undefined) {
-			if (documentSource.ocrProvider !== "deepseek") throw new ConfigError(`${field}.ocrProvider must be "deepseek"`);
-			config.documents.ocr.backend = documentSource.ocrProvider;
-		}
-		if (config.documents.local === "command" && !config.documents.command) {
-			throw new ConfigError(`${field}.local "command" requires ${field}.command`);
-		}
-		if (config.documents.images === "ocr" && config.documents.ocr.mode === "off") {
-			throw new ConfigError(`${field}.images "ocr" requires ${field}.ocr.mode not to be "off"`);
-		}
-	}
-
-	const cache = optionalObject(raw.cache, "cache");
-	if (cache) {
-		if (cache.dir !== undefined) {
-			if (typeof cache.dir !== "string" || !cache.dir.trim()) throw new ConfigError("cache.dir must be a non-empty string");
-			config.cache.dir = resolvePath(cache.dir);
-		}
-		if (cache.ttlHours !== undefined) config.cache.ttlHours = integer(cache.ttlHours, "cache.ttlHours", 1, 24 * 365);
-		if (cache.repoTtlDays !== undefined) config.cache.repoTtlDays = integer(cache.repoTtlDays, "cache.repoTtlDays", 1, 3650);
-	}
-
-	const ssrf = optionalObject(raw.ssrf, "ssrf");
-	if (ssrf) {
-		if (ssrf.allowRanges !== undefined) {
-			if (!Array.isArray(ssrf.allowRanges) || ssrf.allowRanges.some((value) => typeof value !== "string")) {
-				throw new ConfigError("ssrf.allowRanges must be an array of CIDR strings");
-			}
-			for (const range of ssrf.allowRanges as string[]) {
-				const value = range.trim();
-				if (value === "0.0.0.0/0" || value === "::/0") {
-					throw new ConfigError("ssrf.allowRanges must not contain 0.0.0.0/0 or ::/0");
-				}
-				if (!ipaddr.isValidCIDR(value) && !ipaddr.isValid(value)) {
-					throw new ConfigError(`ssrf.allowRanges contains an invalid CIDR: ${JSON.stringify(range)}`);
-				}
-			}
-			config.ssrf.allowRanges = (ssrf.allowRanges as string[]).map((range) => range.trim());
-		}
-		if (ssrf.trustProxyDns !== undefined) config.ssrf.trustProxyDns = boolean(ssrf.trustProxyDns, "ssrf.trustProxyDns");
-	}
-
+	parseSearch(raw.search, config);
+	parseFetch(raw.fetch, config);
+	parseRepos(raw.repos, config);
+	parseDocuments(raw.documents, config);
+	parseNetwork(raw.network, config);
+	parseCache(raw.cache, config);
 	return config;
 }
 
-function searchProviderList(value: unknown): Array<ProviderName | "auto"> {
-	if (!Array.isArray(value)) throw new ConfigError("search.providers must be an array");
-	const names: Array<ProviderName | "auto"> = [];
-	for (const [index, entry] of value.entries()) {
-		if (typeof entry !== "string") throw new ConfigError("search.providers must contain provider names");
-		const name = entry.trim().toLowerCase();
-		if (name === "auto") {
-			if (index !== 0) throw new ConfigError('search.providers may use "auto" only as the first entry');
-			if (names.includes("auto")) throw new ConfigError('search.providers contains a duplicate: auto');
-			names.push("auto");
-			continue;
+function parseBackendEntries(raw: Record<string, unknown>): Record<string, BackendEntry> {
+	const entries: Record<string, BackendEntry> = {};
+	for (const [name, value] of Object.entries(raw)) {
+		if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) {
+			throw new ConfigError(`backend name ${JSON.stringify(name)} must start with a letter and use only letters, numbers, underscores, or hyphens`);
 		}
-		if (!PROVIDER_NAMES.includes(name as ProviderName)) {
-			throw new ConfigError(`search.providers contains an unknown provider: ${entry}`);
+		if (!isObject(value)) throw new ConfigError(`backends.${name} must be an object`);
+		rejectUnknownKeys(value, ["inherit", "apiKey", "baseUrl", "command", "http", "hosts", "layout"], `backends.${name}`);
+		const entry: BackendEntry = {};
+		if (value.inherit !== undefined) entry.inherit = nonEmptyString(value.inherit, `backends.${name}.inherit`);
+		if (value.apiKey !== undefined) entry.apiKey = expandEnv(nonEmptyString(value.apiKey, `backends.${name}.apiKey`), `backends.${name}.apiKey`);
+		if (value.baseUrl !== undefined) entry.baseUrl = trimSlash(expandEnv(nonEmptyString(value.baseUrl, `backends.${name}.baseUrl`), `backends.${name}.baseUrl`));
+		if (value.hosts !== undefined) entry.hosts = hostList(value.hosts, `backends.${name}.hosts`);
+		if (value.layout !== undefined) entry.layout = repoLayout(value.layout, `backends.${name}.layout`);
+		if (value.command !== undefined) entry.command = parseCommand(value.command, `backends.${name}.command`);
+		if (value.http !== undefined) entry.http = parseHttp(value.http, `backends.${name}.http`);
+		if (entry.command && entry.http) throw new ConfigError(`backends.${name} cannot define both command and http`);
+		if (entry.command && (entry.apiKey !== undefined || entry.baseUrl !== undefined)) {
+			throw new ConfigError(`backends.${name}: command backends do not accept apiKey or baseUrl`);
 		}
-		if (names.includes(name as ProviderName)) throw new ConfigError(`search.providers contains a duplicate: ${name}`);
-		names.push(name as ProviderName);
+		if ((entry.command || entry.http) && (entry.hosts !== undefined || entry.layout !== undefined)) {
+			throw new ConfigError(`backends.${name}: put hosts inside command/http for new backends`);
+		}
+		entries[name] = entry;
 	}
-	return names;
+	return entries;
 }
 
-function engineList(value: unknown): ProviderName[] {
-	if (!Array.isArray(value)) throw new ConfigError("search.engines must be an array");
-	const names: ProviderName[] = [];
-	for (const entry of value) {
-		if (typeof entry !== "string" || !PROVIDER_NAMES.includes(entry.trim().toLowerCase() as ProviderName)) {
-			throw new ConfigError(`search.engines contains an unknown provider: ${String(entry)}`);
+function parseCommand(value: unknown, field: string): CommandSettings {
+	if (!isObject(value)) throw new ConfigError(`${field} must be an object`);
+	rejectUnknownKeys(value, ["argv", "provides", "formats", "paged", "hosts"], field);
+	if (!Array.isArray(value.argv) || value.argv.length === 0) throw new ConfigError(`${field}.argv must be a non-empty array`);
+	const argv = value.argv.map((entry, index) => nonEmptyString(entry, `${field}.argv[${index}]`, false));
+	const provides = capabilityList(value.provides, `${field}.provides`);
+	const formats = value.formats === undefined ? undefined : documentFormatList(value.formats, `${field}.formats`);
+	const hasDocuments = provides.includes("documents");
+	const hasRepos = provides.includes("repos");
+	if (hasDocuments && (!formats || formats.length === 0)) throw new ConfigError(`${field}.formats is required for documents`);
+	if (!hasDocuments && formats) throw new ConfigError(`${field}.formats is only valid for documents`);
+	const paged = value.paged === undefined ? false : boolean(value.paged, `${field}.paged`);
+	if (!hasDocuments && paged) throw new ConfigError(`${field}.paged is only valid for documents`);
+	const hosts = value.hosts === undefined ? undefined : hostList(value.hosts, `${field}.hosts`);
+	if (hasRepos && (!hosts || hosts.length === 0)) throw new ConfigError(`${field}.hosts is required for repos`);
+	if (!hasRepos && hosts) throw new ConfigError(`${field}.hosts is only valid for repos`);
+	return { argv, provides, ...(formats ? { formats } : {}), paged, ...(hosts ? { hosts } : {}) };
+}
+
+function parseHttp(value: unknown, field: string): HttpSettings {
+	if (!isObject(value)) throw new ConfigError(`${field} must be an object`);
+	rejectUnknownKeys(value, ["provides", "paths", "auth", "headers", "formats", "paged", "hosts"], field);
+	const provides = capabilityList(value.provides, `${field}.provides`);
+	let paths: HttpSettings["paths"];
+	if (value.paths !== undefined) {
+		if (!isObject(value.paths)) throw new ConfigError(`${field}.paths must be an object`);
+		paths = {};
+		for (const [key, entry] of Object.entries(value.paths)) {
+			if (!CAPABILITIES.includes(key as Capability)) throw new ConfigError(`${field}.paths has an unknown capability "${key}"`);
+			if (typeof entry !== "string" || !entry.startsWith("/")) throw new ConfigError(`${field}.paths.${key} must be a path starting with /`);
+			paths[key as Capability] = entry;
 		}
-		const name = entry.trim().toLowerCase() as ProviderName;
-		if (names.includes(name)) throw new ConfigError(`search.engines contains a duplicate: ${name}`);
-		names.push(name);
 	}
-	return names;
-}
-
-function providerList(value: unknown, field: string): ProviderName[] {
-	if (!Array.isArray(value)) throw new ConfigError(`${field} must be an array`);
-	const names: ProviderName[] = [];
-	for (const entry of value) {
-		if (typeof entry !== "string" || !PROVIDER_NAMES.includes(entry.trim().toLowerCase() as ProviderName)) {
-			throw new ConfigError(`${field} contains an unknown provider: ${String(entry)}`);
+	let auth: HttpSettings["auth"];
+	if (value.auth !== undefined) {
+		if (!isObject(value.auth)) throw new ConfigError(`${field}.auth must be an object`);
+		rejectUnknownKeys(value.auth, ["header", "value"], `${field}.auth`);
+		auth = {
+			header: nonEmptyString(value.auth.header, `${field}.auth.header`, false),
+			value: nonEmptyString(value.auth.value, `${field}.auth.value`, false),
+		};
+		if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(auth.header)) throw new ConfigError(`${field}.auth.header is not a valid header name`);
+		if (reservedHeader(auth.header)) throw new ConfigError(`${field}.auth.header must not override ${auth.header}`);
+		if (/[\r\n]/.test(auth.value)) throw new ConfigError(`${field}.auth.value must not contain a newline`);
+		const count = (auth.value.match(/\{\{apiKey\}\}/g) ?? []).length;
+		if (count !== 1) throw new ConfigError(`${field}.auth.value must contain exactly one {{apiKey}}`);
+		const unknown = auth.value.match(/\{\{(?!apiKey\}\})[^}]*\}\}/);
+		if (unknown) throw new ConfigError(`${field}.auth.value contains an unknown placeholder: ${unknown[0]}`);
+	}
+	let headers: Record<string, string> | undefined;
+	if (value.headers !== undefined) {
+		if (!isObject(value.headers)) throw new ConfigError(`${field}.headers must be an object`);
+		headers = {};
+		for (const [header, headerValue] of Object.entries(value.headers)) {
+			if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(header)) throw new ConfigError(`${field}.headers has an invalid header name: ${JSON.stringify(header)}`);
+			if (reservedHeader(header)) throw new ConfigError(`${field}.headers must not override ${header}`);
+			headers[header] = expandEnv(nonEmptyString(headerValue, `${field}.headers.${header}`, false), `${field}.headers.${header}`);
 		}
-		const name = entry.trim().toLowerCase() as ProviderName;
-		if (names.includes(name)) throw new ConfigError(`${field} contains a duplicate: ${name}`);
-		names.push(name);
 	}
-	return names;
+	const formats = value.formats === undefined ? undefined : documentFormatList(value.formats, `${field}.formats`);
+	const hasDocuments = provides.includes("documents");
+	const hasRepos = provides.includes("repos");
+	if (hasDocuments && (!formats || formats.length === 0)) throw new ConfigError(`${field}.formats is required for documents`);
+	if (!hasDocuments && formats) throw new ConfigError(`${field}.formats is only valid for documents`);
+	const paged = value.paged === undefined ? false : boolean(value.paged, `${field}.paged`);
+	if (!hasDocuments && paged) throw new ConfigError(`${field}.paged is only valid for documents`);
+	const hosts = value.hosts === undefined ? undefined : hostList(value.hosts, `${field}.hosts`);
+	if (hasRepos && (!hosts || hosts.length === 0)) throw new ConfigError(`${field}.hosts is required for repos`);
+	if (!hasRepos && hosts) throw new ConfigError(`${field}.hosts is only valid for repos`);
+	return {
+		provides,
+		...(paths ? { paths } : {}),
+		...(auth ? { auth } : {}),
+		...(headers ? { headers } : {}),
+		...(formats ? { formats } : {}),
+		paged,
+		...(hosts ? { hosts } : {}),
+	};
 }
 
-function fallbackList(value: unknown): FetchFallbackName[] {
-	if (!Array.isArray(value)) throw new ConfigError("fetch.fallbacks must be an array");
-	const names: FetchFallbackName[] = [];
-	for (const entry of value) {
-		if (typeof entry !== "string" || !FETCH_FALLBACK_NAMES.includes(entry.trim().toLowerCase() as FetchFallbackName)) {
-			throw new ConfigError(`fetch.fallbacks contains an unknown provider: ${String(entry)}`);
+function parseSearch(value: unknown, config: Config): void {
+	if (value === undefined) return;
+	if (!isObject(value)) throw new ConfigError("search must be an object");
+	rejectUnknownKeys(value, ["enabled", "engines", "multiEngine", "numResults", "maxSnippetChars", "timeoutSeconds", "maxInlineContentChars"], "search");
+	if (value.enabled !== undefined) config.search.enabled = boolean(value.enabled, "search.enabled");
+	if (value.engines !== undefined) {
+		const names = backendNameList(value.engines, "search.engines");
+		for (const name of names) requireBackend(config, name, "search", "search.engines");
+		config.search.engines = names;
+	}
+	if (value.multiEngine !== undefined) config.search.multiEngine = boolean(value.multiEngine, "search.multiEngine");
+	if (value.numResults !== undefined) config.search.numResults = integer(value.numResults, "search.numResults", 1, 20);
+	if (value.maxSnippetChars !== undefined) config.search.maxSnippetChars = integer(value.maxSnippetChars, "search.maxSnippetChars", 100, 4000);
+	if (value.timeoutSeconds !== undefined) config.search.timeoutSeconds = integer(value.timeoutSeconds, "search.timeoutSeconds", 1, 120);
+	if (value.maxInlineContentChars !== undefined) config.search.maxInlineContentChars = integer(value.maxInlineContentChars, "search.maxInlineContentChars", 1000, 200_000);
+}
+
+function parseFetch(value: unknown, config: Config): void {
+	if (value === undefined) return;
+	if (!isObject(value)) throw new ConfigError("fetch must be an object");
+	rejectUnknownKeys(value, ["enabled", "backends", "timeoutSeconds", "maxBytes", "maxContentChars", "maxInlineContentChars", "userAgent", "auth"], "fetch");
+	if (value.enabled !== undefined) config.fetch.enabled = boolean(value.enabled, "fetch.enabled");
+	if (value.backends !== undefined) {
+		const names = backendNameList(value.backends, "fetch.backends");
+		for (const name of names) requireBackend(config, name, "fetch", "fetch.backends");
+		config.fetch.backends = names;
+	}
+	if (value.timeoutSeconds !== undefined) config.fetch.timeoutSeconds = integer(value.timeoutSeconds, "fetch.timeoutSeconds", 1, 300);
+	if (value.maxBytes !== undefined) config.fetch.maxBytes = integer(value.maxBytes, "fetch.maxBytes", 1024 * 1024, 50 * 1024 * 1024);
+	if (value.maxContentChars !== undefined) config.fetch.maxContentChars = integer(value.maxContentChars, "fetch.maxContentChars", 10_000, 10_000_000);
+	if (value.maxInlineContentChars !== undefined) config.fetch.maxInlineContentChars = integer(value.maxInlineContentChars, "fetch.maxInlineContentChars", 1000, 200_000);
+	if (value.userAgent !== undefined) {
+		const userAgent = nonEmptyString(value.userAgent, "fetch.userAgent", false);
+		if (/[\r\n]/.test(userAgent)) throw new ConfigError("fetch.userAgent must not contain a newline");
+		config.fetch.userAgent = userAgent;
+	}
+	if (value.auth !== undefined) {
+		if (!isObject(value.auth)) throw new ConfigError("fetch.auth must be an object");
+		for (const [name, profile] of Object.entries(value.auth)) config.fetch.auth[name] = parseAuthProfile(name, profile);
+	}
+}
+
+function parseRepos(value: unknown, config: Config): void {
+	if (value === undefined) return;
+	if (!isObject(value)) throw new ConfigError("repos must be an object");
+	rejectUnknownKeys(value, ["enabled", "backends", "timeoutSeconds", "refreshHours", "mirrors"], "repos");
+	if (value.enabled !== undefined) config.repos.enabled = boolean(value.enabled, "repos.enabled");
+	if (value.backends !== undefined) {
+		const names = backendNameList(value.backends, "repos.backends");
+		for (const name of names) requireBackend(config, name, "repos", "repos.backends");
+		config.repos.backends = names;
+	}
+	if (value.timeoutSeconds !== undefined) config.repos.timeoutSeconds = integer(value.timeoutSeconds, "repos.timeoutSeconds", 5, 600);
+	if (value.refreshHours !== undefined) config.repos.refreshHours = integer(value.refreshHours, "repos.refreshHours", 1, 24 * 365);
+	if (value.mirrors !== undefined) config.repos.mirrors = parseMirrors(value.mirrors);
+}
+
+function parseMirrors(value: unknown): Record<string, string[]> {
+	if (!isObject(value)) throw new ConfigError("repos.mirrors must be an object");
+	const mirrors: Record<string, string[]> = {};
+	for (const [host, entry] of Object.entries(value)) {
+		if (!host || /[\s/:]/.test(host)) throw new ConfigError(`repos.mirrors has an invalid host: ${JSON.stringify(host)}`);
+		const list = typeof entry === "string" ? [entry] : entry;
+		if (!Array.isArray(list) || list.length === 0) throw new ConfigError(`repos.mirrors.${host} must be a string or a non-empty array`);
+		mirrors[host] = list.map((item, index) => {
+			const template = nonEmptyString(item, `repos.mirrors.${host}[${index}]`, false);
+			validateMirrorTemplate(template, `repos.mirrors.${host}[${index}]`);
+			return template;
+		});
+	}
+	return mirrors;
+}
+
+function validateMirrorTemplate(template: string, field: string): void {
+	const placeholders = [...template.matchAll(/\{\{([^}]*)\}\}/g)].map((match) => match[1]!);
+	const allowed = ["host", "namespace", "repo", "ref", "path", "url"];
+	for (const placeholder of placeholders) {
+		if (!allowed.includes(placeholder)) throw new ConfigError(`${field} contains an unknown placeholder: {{${placeholder}}}`);
+	}
+	if (placeholders.length === 0) return;
+	const hasRepo = placeholders.includes("repo");
+	const hasNamespace = placeholders.includes("namespace");
+	if (!placeholders.includes("url") && !(hasRepo && hasNamespace)) {
+		throw new ConfigError(`${field} must use {{url}} or both {{namespace}} and {{repo}}`);
+	}
+	const stray = template.replace(/\{\{[^}]*\}\}/g, "");
+	if (stray.includes("{{") || stray.includes("}}")) throw new ConfigError(`${field} has an unbalanced placeholder`);
+}
+
+function parseDocuments(value: unknown, config: Config): void {
+	if (value === undefined) return;
+	if (!isObject(value)) throw new ConfigError("documents must be an object");
+	rejectUnknownKeys(value, ["enabled", "maxMB", "maxPages", "maxContentChars", "timeoutSeconds", "unhandled", "extractors"], "documents");
+	const maxPagesSet = value.maxPages !== undefined;
+	if (value.enabled !== undefined) config.documents.enabled = boolean(value.enabled, "documents.enabled");
+	if (value.maxMB !== undefined) config.documents.maxMB = integer(value.maxMB, "documents.maxMB", 1, 50);
+	if (value.maxPages !== undefined) config.documents.maxPages = integer(value.maxPages, "documents.maxPages", 1, 1000);
+	if (value.maxContentChars !== undefined) config.documents.maxContentChars = integer(value.maxContentChars, "documents.maxContentChars", 10_000, 10_000_000);
+	if (value.timeoutSeconds !== undefined) config.documents.timeoutSeconds = integer(value.timeoutSeconds, "documents.timeoutSeconds", 1, 600);
+	if (value.unhandled !== undefined) {
+		if (value.unhandled !== "save" && value.unhandled !== "error") throw new ConfigError('documents.unhandled must be "save" or "error"');
+		config.documents.unhandled = value.unhandled;
+	}
+	if (value.extractors !== undefined) {
+		if (!Array.isArray(value.extractors) || value.extractors.length === 0) throw new ConfigError("documents.extractors must be a non-empty array");
+		config.documents.extractors = value.extractors.map((entry, index) => parseExtractor(entry, config, `documents.extractors[${index}]`));
+	}
+	if (maxPagesSet && !config.documents.extractors.some((extractor) => config.backends[extractor.backend]?.documents?.paged)) {
+		throw new ConfigError("documents.maxPages is set but no extractor is paged");
+	}
+}
+
+function parseExtractor(value: unknown, config: Config, field: string): DocumentExtractor {
+	if (!isObject(value)) throw new ConfigError(`${field} must be an object`);
+	rejectUnknownKeys(value, ["backend", "formats", "output", "maxPages", "timeoutSeconds"], field);
+	const backendName = nonEmptyString(value.backend, `${field}.backend`, false);
+	const backend = requireBackend(config, backendName, "documents", `${field}.backend`);
+	const formats = value.formats === undefined ? undefined : documentFormatList(value.formats, `${field}.formats`);
+	if (formats) {
+		const supported = backend.documents?.formats ?? [];
+		const unsupported = formats.filter((format) => !supported.includes(format));
+		if (unsupported.length > 0) throw new ConfigError(`${field}.formats contains formats the backend does not support: ${unsupported.join(", ")}`);
+	}
+	let output: "text" | "layout" | undefined;
+	if (value.output !== undefined) {
+		if (value.output !== "text" && value.output !== "layout") throw new ConfigError(`${field}.output must be "text" or "layout"`);
+		output = value.output;
+	}
+	let maxPages: number | undefined;
+	if (value.maxPages !== undefined) {
+		maxPages = integer(value.maxPages, `${field}.maxPages`, 1, 1000);
+		if (!backend.documents?.paged) throw new ConfigError(`${field}.maxPages requires a paged backend`);
+	}
+	const timeoutSeconds = value.timeoutSeconds === undefined ? undefined : integer(value.timeoutSeconds, `${field}.timeoutSeconds`, 1, 600);
+	return {
+		backend: backendName,
+		...(formats ? { formats } : {}),
+		...(output ? { output } : {}),
+		...(maxPages !== undefined ? { maxPages } : {}),
+		...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+	};
+}
+
+function parseNetwork(value: unknown, config: Config): void {
+	if (value === undefined) return;
+	if (!isObject(value)) throw new ConfigError("network must be an object");
+	rejectUnknownKeys(value, ["proxy", "noProxy", "transport", "curl", "ssrf"], "network");
+	if (value.proxy !== undefined) {
+		const proxy = expandEnv(nonEmptyString(value.proxy, "network.proxy", true), "network.proxy").trim();
+		if (proxy) validateProxyUrl(proxy, "network.proxy");
+		config.network.proxy = proxy;
+	}
+	if (value.noProxy !== undefined) config.network.noProxy = stringList(value.noProxy, "network.noProxy", true).map((entry) => expandEnv(entry, "network.noProxy"));
+	if (value.transport !== undefined) {
+		if (value.transport !== "auto" && value.transport !== "undici" && value.transport !== "curl") {
+			throw new ConfigError('network.transport must be "auto", "undici", or "curl"');
 		}
-		const name = entry.trim().toLowerCase() as FetchFallbackName;
-		if (names.includes(name)) throw new ConfigError(`fetch.fallbacks contains a duplicate: ${name}`);
-		names.push(name);
+		config.network.transport = value.transport;
 	}
-	return names;
+	if (value.curl !== undefined) config.network.curl = commandList(value.curl, "network.curl");
+	if (value.ssrf !== undefined) {
+		if (!isObject(value.ssrf)) throw new ConfigError("network.ssrf must be an object");
+		rejectUnknownKeys(value.ssrf, ["allowRanges", "trustProxyDns"], "network.ssrf");
+		if (value.ssrf.allowRanges !== undefined) config.network.ssrf.allowRanges = allowRanges(value.ssrf.allowRanges, "network.ssrf.allowRanges");
+		if (value.ssrf.trustProxyDns !== undefined) config.network.ssrf.trustProxyDns = boolean(value.ssrf.trustProxyDns, "network.ssrf.trustProxyDns");
+	}
 }
 
-function legacyFallbackList(value: unknown): FetchFallbackName[] {
-	if (!Array.isArray(value) || value.length === 0) throw new ConfigError("fetch.providers must be a non-empty array");
-	const names: FetchFallbackName[] = [];
-	for (const entry of value) {
-		const name = typeof entry === "string" ? entry.trim().toLowerCase() : "";
-		if (name !== "http" && !FETCH_FALLBACK_NAMES.includes(name as FetchFallbackName)) {
-			throw new ConfigError(`fetch.providers contains an unknown provider: ${String(entry)}`);
-		}
-		if (name !== "http" && names.includes(name as FetchFallbackName)) {
-			throw new ConfigError(`fetch.providers contains a duplicate: ${name}`);
-		}
-		if (name !== "http") names.push(name as FetchFallbackName);
+function parseCache(value: unknown, config: Config): void {
+	if (value === undefined) return;
+	if (!isObject(value)) throw new ConfigError("cache must be an object");
+	rejectUnknownKeys(value, ["dir", "retainHours", "repoRetainDays", "maxMB"], "cache");
+	if (value.dir !== undefined) {
+		const dir = expandEnv(nonEmptyString(value.dir, "cache.dir", true), "cache.dir");
+		config.cache.dir = dir ? resolvePath(dir) : defaultCacheDir();
 	}
-	return names;
-}
-
-export function trimSlash(value: string): string {
-	return value.replace(/\/+$/, "");
-}
-
-function parseOcr(value: unknown, field: string, config: Config): void {
-	if (typeof value === "string") {
-		if (value !== "off" && value !== "fallback" && value !== "always") throw new ConfigError(`${field}.ocr must be "off", "fallback", or "always"`);
-		config.documents.ocr.mode = value;
-		return;
+	if (value.retainHours !== undefined) config.cache.retainHours = integer(value.retainHours, "cache.retainHours", 1, 24 * 365);
+	if (value.repoRetainDays !== undefined) config.cache.repoRetainDays = integer(value.repoRetainDays, "cache.repoRetainDays", 1, 3650);
+	if (value.maxMB !== undefined) {
+		const maxMB = integer(value.maxMB, "cache.maxMB", 0, 10_240);
+		if (maxMB !== 0 && maxMB < 64) throw new ConfigError("cache.maxMB must be 0 or at least 64");
+		config.cache.maxMB = maxMB;
 	}
-	if (!isObject(value)) throw new ConfigError(`${field}.ocr must be a string or an object`);
-	const backend = value.backend ?? value.provider;
-	if (backend !== undefined) {
-		if (backend !== "deepseek") throw new ConfigError(`${field}.ocr.backend must be "deepseek"`);
-		config.documents.ocr.backend = backend;
-	}
-	if (value.mode !== undefined) {
-		if (value.mode !== "off" && value.mode !== "fallback" && value.mode !== "always") throw new ConfigError(`${field}.ocr.mode must be "off", "fallback", or "always"`);
-		config.documents.ocr.mode = value.mode;
-	}
-	if (value.purpose !== undefined) parseOcrPurpose(value.purpose, `${field}.ocr.purpose`, config);
-	if (value.timeoutSeconds !== undefined) config.documents.ocr.timeoutSeconds = integer(value.timeoutSeconds, `${field}.ocr.timeoutSeconds`, 1, 300);
-}
-
-function parseOcrPurpose(value: unknown, label: string, config: Config): void {
-	if (value !== "text_recognition" && value !== "rich_layout_recognition") {
-		throw new ConfigError(`${label} must be "text_recognition" or "rich_layout_recognition"`);
-	}
-	config.documents.ocr.purpose = value;
 }
 
 function parseAuthProfile(name: string, value: unknown): AuthProfile {
 	if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) {
-		throw new ConfigError(`auth profile name ${JSON.stringify(name)} must start with a letter and contain only letters, numbers, underscores, or hyphens`);
+		throw new ConfigError(`auth profile name ${JSON.stringify(name)} must start with a letter and use only letters, numbers, underscores, or hyphens`);
 	}
-	if (!isObject(value)) throw new ConfigError(`auth.${name} must be an object`);
-	const hosts = stringList(value.hosts, `auth.${name}.hosts`, false).map(normalizeHostname);
-	if (hosts.length === 0) throw new ConfigError(`auth.${name}.hosts must not be empty`);
-	if (!isObject(value.headers)) throw new ConfigError(`auth.${name}.headers must be an object`);
+	if (!isObject(value)) throw new ConfigError(`fetch.auth.${name} must be an object`);
+	rejectUnknownKeys(value, ["hosts", "headers", "cache"], `fetch.auth.${name}`);
+	const hosts = stringList(value.hosts, `fetch.auth.${name}.hosts`, false).map(normalizeHostname);
+	if (!isObject(value.headers)) throw new ConfigError(`fetch.auth.${name}.headers must be an object`);
 	const headers: Record<string, string> = {};
 	for (const [header, headerValue] of Object.entries(value.headers)) {
-		if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(header)) throw new ConfigError(`auth.${name}.headers contains an invalid header name: ${JSON.stringify(header)}`);
-		if (typeof headerValue !== "string") throw new ConfigError(`auth.${name}.headers.${header} must be a string`);
-		const expanded = expandEnv(headerValue);
-		if (!expanded && headerValue.trim()) throw new ConfigError(`auth.${name}.headers.${header} expands to an empty value; set its environment variable`);
-		if (/[\r\n]/.test(expanded)) throw new ConfigError(`auth.${name}.headers.${header} must not contain a newline`);
+		if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(header)) throw new ConfigError(`fetch.auth.${name}.headers has an invalid header name: ${JSON.stringify(header)}`);
+		const expanded = expandEnv(nonEmptyString(headerValue, `fetch.auth.${name}.headers.${header}`, false), `fetch.auth.${name}.headers.${header}`);
+		if (/[\r\n]/.test(expanded)) throw new ConfigError(`fetch.auth.${name}.headers.${header} must not contain a newline`);
 		headers[header] = expanded;
 	}
-	if (Object.keys(headers).length === 0) throw new ConfigError(`auth.${name}.headers must not be empty`);
+	if (Object.keys(headers).length === 0) throw new ConfigError(`fetch.auth.${name}.headers must not be empty`);
 	let cache: AuthProfile["cache"] = "off";
 	if (value.cache !== undefined) {
-		if (value.cache !== "off" && value.cache !== "session") throw new ConfigError(`auth.${name}.cache must be "off" or "session"`);
+		if (value.cache !== "off" && value.cache !== "session") throw new ConfigError(`fetch.auth.${name}.cache must be "off" or "session"`);
 		cache = value.cache;
 	}
 	return { name, hosts, headers, cache };
+}
+
+export function effectiveInlineLimit(config: Config, feature: "search" | "fetch"): number {
+	return config[feature].maxInlineContentChars ?? config.maxInlineContentChars;
+}
+
+export function effectiveContentLimit(config: Config, feature: "fetch" | "documents"): number {
+	return config[feature].maxContentChars ?? config.maxContentChars;
+}
+
+export function backend(config: Config, name: string): ResolvedBackend {
+	const value = config.backends[name];
+	if (!value) throw new Error(`Unknown backend "${name}"`);
+	return value;
+}
+
+function requireBackend(config: Config, name: string, capability: Capability, field: string): ResolvedBackend {
+	const value = config.backends[name];
+	if (!value) throw new ConfigError(`${field} references unknown backend "${name}"`);
+	if (!value.capabilities.includes(capability)) {
+		throw new ConfigError(`${field} references "${name}", but its adapter does not support ${capability}`);
+	}
+	return value;
+}
+
+function backendNameList(value: unknown, field: string): string[] {
+	if (!Array.isArray(value)) throw new ConfigError(`${field} must be an array`);
+	const result: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string" || !entry.trim()) throw new ConfigError(`${field} must contain non-empty strings`);
+		const name = entry.trim();
+		if (!configName(name)) throw new ConfigError(`${field} contains an invalid backend name: ${JSON.stringify(name)}`);
+		if (result.includes(name)) throw new ConfigError(`${field} contains a duplicate: ${name}`);
+		result.push(name);
+	}
+	return result;
+}
+
+function configName(value: string): boolean {
+	return /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(value);
+}
+
+function capabilityList(value: unknown, field: string): Capability[] {
+	const list = stringList(value, field, false);
+	const result: Capability[] = [];
+	for (const entry of list) {
+		if (!CAPABILITIES.includes(entry as Capability)) throw new ConfigError(`${field} contains an unknown capability: ${entry}`);
+		if (result.includes(entry as Capability)) throw new ConfigError(`${field} contains a duplicate: ${entry}`);
+		result.push(entry as Capability);
+	}
+	return result;
+}
+
+function documentFormatList(value: unknown, field: string): DocumentFormat[] {
+	const list = stringList(value, field, false);
+	const result: DocumentFormat[] = [];
+	for (const entry of list) {
+		if (!DOCUMENT_FORMATS.includes(entry as DocumentFormat)) throw new ConfigError(`${field} contains an unknown format: ${entry}`);
+		if (result.includes(entry as DocumentFormat)) throw new ConfigError(`${field} contains a duplicate: ${entry}`);
+		result.push(entry as DocumentFormat);
+	}
+	return result;
+}
+
+function hostList(value: unknown, field: string): string[] {
+	const list = stringList(value, field, false);
+	for (const host of list) {
+		if (!/^[A-Za-z0-9.*_-]+$/.test(host) || host.startsWith(".") || host.endsWith(".")) {
+			throw new ConfigError(`${field} contains an invalid host: ${JSON.stringify(host)}`);
+		}
+	}
+	return list;
+}
+
+function repoLayout(value: unknown, field: string): RepoLayout {
+	if (typeof value !== "string" || !REPO_LAYOUTS.includes(value as RepoLayout)) {
+		throw new ConfigError(`${field} must be one of: ${REPO_LAYOUTS.join(", ")}`);
+	}
+	return value as RepoLayout;
 }
 
 function stringList(value: unknown, field: string, allowEmpty: boolean): string[] {
@@ -540,22 +655,35 @@ function stringList(value: unknown, field: string, allowEmpty: boolean): string[
 }
 
 function commandList(value: unknown, field: string): string[] {
-	if (typeof value === "string") {
-		if (!value.trim()) throw new ConfigError(`${field} must be a non-empty string or array`);
-		return [value.trim()];
-	}
-	return stringList(value, field, false);
+	if (!Array.isArray(value) || value.length === 0) throw new ConfigError(`${field} must be a non-empty array`);
+	return value.map((entry, index) => nonEmptyString(entry, `${field}[${index}]`, false));
 }
 
-function normalizeHostname(value: string): string {
-	const host = value.toLowerCase().replace(/\.$/, "");
-	if (!host || host.startsWith(".") || host.endsWith(".") || /[\s\\/?:#@*]/.test(host)) {
-		throw new ConfigError(`invalid hostname in auth profile: ${JSON.stringify(value)}`);
+function allowRanges(value: unknown, field: string): string[] {
+	if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) throw new ConfigError(`${field} must be an array of CIDR strings`);
+	const result: string[] = [];
+	for (const range of value as string[]) {
+		const trimmed = range.trim();
+		if (trimmed === "0.0.0.0/0" || trimmed === "::/0") throw new ConfigError(`${field} must not contain 0.0.0.0/0 or ::/0`);
+		if (!ipaddr.isValidCIDR(trimmed) && !ipaddr.isValid(trimmed)) throw new ConfigError(`${field} contains an invalid CIDR: ${JSON.stringify(range)}`);
+		result.push(trimmed);
 	}
+	return result;
+}
+
+function parseAuthHost(value: string): string {
+	const host = value.toLowerCase().replace(/\.$/, "");
+	if (!host || host.startsWith(".") || host.endsWith(".") || /[\s\\/?:#@*]/.test(host)) throw new ConfigError(`invalid hostname in auth profile: ${JSON.stringify(value)}`);
 	if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(host)) {
 		throw new ConfigError(`invalid hostname in auth profile: ${JSON.stringify(value)}`);
 	}
 	return host;
+}
+
+const normalizeHostname = parseAuthHost;
+
+function reservedHeader(value: string): boolean {
+	return ["host", "content-length", "content-type"].includes(value.toLowerCase());
 }
 
 function validateProxyUrl(value: string, field: string): void {
@@ -571,16 +699,16 @@ function validateProxyUrl(value: string, field: string): void {
 	if (!url.hostname) throw new ConfigError(`${field} must include a host`);
 }
 
-function optionalObject(value: unknown, field: string): Record<string, unknown> | undefined {
-	if (value === undefined) return undefined;
-	if (!isObject(value)) throw new ConfigError(`${field} must be an object`);
-	return value;
+function rejectUnknownKeys(value: Record<string, unknown>, allowed: string[], field: string): void {
+	for (const key of Object.keys(value)) {
+		if (!allowed.includes(key)) throw new ConfigError(`${field} has an unknown key "${key}"`);
+	}
 }
 
-function optionalString(value: unknown, field: string): string | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== "string") throw new ConfigError(`${field} must be a string`);
-	return value;
+function nonEmptyString(value: unknown, field: string, allowEmpty = false): string {
+	if (typeof value !== "string" || (!allowEmpty && !value.trim())) throw new ConfigError(`${field} must be a non-empty string`);
+	if (/[\r\n]/.test(value)) throw new ConfigError(`${field} must not contain a newline`);
+	return value.trim();
 }
 
 function integer(value: unknown, field: string, min: number, max: number): number {
@@ -594,3 +722,9 @@ function boolean(value: unknown, field: string): boolean {
 	if (typeof value !== "boolean") throw new ConfigError(`${field} must be true or false`);
 	return value;
 }
+
+function trimSlash(value: string): string {
+	return value.replace(/\/+$/, "");
+}
+
+export { isBackendAvailable };

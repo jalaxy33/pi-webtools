@@ -1,15 +1,13 @@
-import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
-import type { Provider, ProviderRequest } from "./types.ts";
-import { firstText, list, record, requestJson } from "./util.ts";
+import { backendSettings, type ProviderRequest, type SearchAdapter } from "./types.ts";
+import { firstText, list, queryWithDomains, record, requestJson } from "./util.ts";
 
-export const searxng: Provider = {
-	name: "searxng",
+export const searxng: SearchAdapter = {
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
-		const { baseUrl } = providerConfig(request.config, "searxng");
+		const { baseUrl } = backendSettings(request);
 		if (!baseUrl) throw new Error("SearXNG baseUrl is not configured");
 		const params = new URLSearchParams({
-			q: request.query,
+			q: queryWithDomains(request.query, request.domains),
 			format: "json",
 			pageno: "1",
 			safesearch: "0",

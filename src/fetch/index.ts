@@ -1,16 +1,20 @@
-import { pruneCache, saveText } from "../platform/cache.ts";
+import { effectiveContentLimit } from "../platform/config.ts";
 import type { AuthProfile, Config } from "../platform/config.ts";
+import { isBackendAvailable } from "../platform/backends.ts";
+import { pruneCache, saveText } from "../platform/cache.ts";
 import { assertAuthUrl, authHeaders, resolveAuthProfile } from "../platform/auth.ts";
-import { fetchRemote, isTextContentType } from "../platform/net.ts";
+import { fetchRemote, isPublicHost, isTextContentType } from "../platform/net.ts";
+import { callRemote, isRemoteBackend } from "../backends/index.ts";
+import { fetchItem } from "../backends/protocol.ts";
 import { detectDocument } from "../documents/index.ts";
 import { mapLimit } from "../shared/async.ts";
 import { FetchError, isFallbackable, messageOf } from "../shared/error.ts";
 import { titleFromText } from "../shared/text.ts";
 import { isTextExtension, normalizeUrl } from "../shared/url.ts";
 import { errorItem } from "./errors.ts";
-import { tryFallbacks } from "./fallback.ts";
-import { fetchRepo, parseRepoUrl } from "./repo/index.ts";
+import { fetchViaFirecrawl, fetchViaJina } from "./fallback.ts";
 import { fetchViaHttp } from "./http.ts";
+import { fetchRepo } from "./repo/index.ts";
 import type { FetchItem, FetchMode } from "./types.ts";
 
 const MIN_USEFUL_CHARS = 500;
@@ -43,16 +47,14 @@ export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, 
 	if (parsed.username || parsed.password) {
 		return errorItem(url, "URLs with credentials are not supported; use an auth profile");
 	}
-	if (auth) assertAuthUrl(auth, url);
-
-	let repo;
-	try {
-		repo = auth || mode === "raw" ? null : parseRepoUrl(url);
-	} catch {
-		repo = null;
+	if (auth) {
+		assertAuthUrl(auth, url);
+		if (!config.fetch.backends.includes("local")) return errorItem(url, "Authenticated fetches need the local backend in fetch.backends");
 	}
-	if (repo && config.repos.enabled) {
-		return fetchRepo(repo, config, signal);
+
+	if (!auth && mode !== "raw" && config.repos.enabled) {
+		const repo = await fetchRepo(url, config, signal);
+		if (repo) return repo;
 	}
 
 	if (mode === "raw") return fetchRaw(url, config, signal, auth);
@@ -60,6 +62,9 @@ export async function fetchOne(rawUrl: string, mode: FetchMode, config: Config, 
 }
 
 async function fetchRaw(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
+	if (!config.fetch.backends.includes("local")) {
+		return errorItem(url, "Raw mode needs the local fetch backend in fetch.backends");
+	}
 	try {
 		const response = await fetchRemote(url, config, { signal, headers: authHeaders(auth), sameOrigin: Boolean(auth) });
 		const detected = detectDocument(response.url || url, response.mimeType, response.bytes);
@@ -69,11 +74,11 @@ async function fetchRaw(url: string, config: Config, signal?: AbortSignal, auth?
 		if (!isTextContentType(response.mimeType) && !isTextExtension(url)) {
 			return errorItem(url, `Unsupported content type in raw mode: ${response.mimeType || "unknown"}`, response.status);
 		}
-		const content = (response.status >= 400 ? `HTTP ${response.status}\n\n` : "") + response.text;
+		const content = capText((response.status >= 400 ? `HTTP ${response.status}\n\n` : "") + response.text, effectiveContentLimit(config, "fetch"));
 		const cachePath = !auth || auth.cache === "session" ? await saveText(config, "pages", `${url}#raw`, content, "txt") : undefined;
 		return {
 			url,
-			title: titleFromText(response.text, url),
+			title: titleFromText(content, url),
 			content,
 			error: null,
 			status: response.status,
@@ -86,25 +91,69 @@ async function fetchRaw(url: string, config: Config, signal?: AbortSignal, auth?
 
 async function fetchReadable(url: string, config: Config, signal?: AbortSignal, auth?: AuthProfile): Promise<FetchItem> {
 	const failures: string[] = [];
-	let primary: FetchItem | null = null;
+	let localResult: FetchItem | null = null;
+	const maxChars = effectiveContentLimit(config, "fetch");
 
-	try {
-		primary = await fetchViaHttp(url, config, signal, auth);
-	} catch (error) {
+	for (const name of config.fetch.backends) {
 		if (signal?.aborted) return errorItem(url, "Aborted");
-		if (error instanceof FetchError && !isFallbackable(error)) return errorItem(url, messageOf(error));
-		failures.push(`http: ${messageOf(error)}`);
+		const backend = config.backends[name];
+		if (!backend) continue;
+		if (auth && backend.adapter !== "local") continue;
+		if (backend.adapter !== "local" && !isBackendAvailable(backend)) {
+			failures.push(`${name}: not configured`);
+			continue;
+		}
+		try {
+			if (backend.adapter === "local") {
+				localResult = await fetchViaHttp(url, config, signal, auth);
+				if (localResult.error === null && localResult.content.length >= MIN_USEFUL_CHARS) return localResult;
+				if (localResult.error && (localResult.status === 404 || localResult.status === 410 || localResult.sourcePath)) return localResult;
+				if (localResult.error) failures.push(`local: ${localResult.error}`);
+				continue;
+			}
+			if (!(await isPublicHost(new URL(url).hostname, config))) {
+				failures.push(`${name}: skipped for a non-public host`);
+				continue;
+			}
+			if (backend.adapter === "jina") {
+				const item = await fetchViaJina(url, config, signal, maxChars);
+				if (item) return item;
+				failures.push("jina: empty response");
+				continue;
+			}
+			if (backend.adapter === "firecrawl") {
+				const item = await fetchViaFirecrawl(url, backend, config, signal, maxChars);
+				if (item) return item;
+				failures.push("firecrawl: empty response");
+				continue;
+			}
+			if (isRemoteBackend(backend)) {
+				const data = await callRemote(backend, "fetch", { url, mode: "readable" }, config, { timeoutSeconds: config.fetch.timeoutSeconds, signal });
+				const item = capItem(fetchItem(data, `Backend ${backend.name}`, url), maxChars);
+				const cachePath = await saveText(config, "pages", url, item.content, "md");
+				return { ...item, ...(cachePath ? { cachePath } : {}) };
+			}
+			failures.push(`${name}: unsupported fetch adapter`);
+		} catch (error) {
+			if (signal?.aborted) return errorItem(url, "Aborted");
+			if (error instanceof FetchError && !isFallbackable(error)) return errorItem(url, messageOf(error));
+			failures.push(`${name}: ${messageOf(error)}`);
+		}
 	}
-	if (auth) return primary ?? errorItem(url, failures.join("; ") || "Could not fetch the URL");
 
-	if (primary) {
-		if (primary.error === null && primary.content.length >= MIN_USEFUL_CHARS) return primary;
-		if (primary.error && (primary.status === 404 || primary.status === 410)) return primary;
-		if (primary.error) failures.push(`http: ${primary.error}`);
-	}
-
-	const fallback = await tryFallbacks(url, config, signal, failures);
-	if (fallback) return fallback;
-	if (primary) return primary;
+	if (localResult) return localResult;
 	return errorItem(url, failures.length > 0 ? failures.join("; ") : "Could not fetch the URL");
+}
+
+function capItem(item: FetchItem, limit: number): FetchItem {
+	if (item.content.length <= limit) return item;
+	return {
+		...item,
+		content: `${item.content.slice(0, limit).trimEnd()}\n\n[Content truncated at ${limit} characters.]`,
+	};
+}
+
+function capText(text: string, limit: number): string {
+	if (text.length <= limit) return text;
+	return `${text.slice(0, limit).trimEnd()}\n\n[Content truncated at ${limit} characters.]`;
 }

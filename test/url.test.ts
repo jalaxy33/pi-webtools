@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import { expect } from "./expect.ts";
 import { normalizeUrl } from "../src/shared/url.ts";
 
 test("normalizes bare hosts and preserves explicit schemes", () => {

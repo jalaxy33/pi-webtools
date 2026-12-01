@@ -107,9 +107,9 @@ export async function assertUrlAllowed(url: URL, config: Config): Promise<void> 
 	const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
 	if (!hostname) throw new FetchError("invalid", "URL has no hostname");
 	const proxy = resolveProxy(url, config).proxy;
-	if (config.ssrf.trustProxyDns && proxy && !ipaddr.isValid(hostname)) return;
+	if (config.network.ssrf.trustProxyDns && proxy && !ipaddr.isValid(hostname)) return;
 	const addresses = await resolveHost(hostname);
-	const allowRanges = parseAllowRanges(config.ssrf.allowRanges);
+	const allowRanges = parseAllowRanges(config.network.ssrf.allowRanges);
 	for (const address of addresses) {
 		const normalized = normalizeAddress(address);
 		if (normalized.range() === "unicast") continue;
@@ -137,7 +137,7 @@ const NON_PUBLIC_FOR_HOSTED = new Set([
 export async function isPublicHost(hostname: string, config: Config): Promise<boolean> {
 	try {
 		const addresses = await resolveHost(hostname.replace(/\.$/, ""));
-		const allowRanges = parseAllowRanges(config.ssrf.allowRanges);
+		const allowRanges = parseAllowRanges(config.network.ssrf.allowRanges);
 		return addresses.every((address) => {
 			const normalized = normalizeAddress(address);
 			if (normalized.range() === "unicast") return true;

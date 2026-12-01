@@ -1,7 +1,7 @@
 {
   "name": "@jalaxy33/pi-webtools",
-  "version": "0.1.0",
-  "description": "Web search and page, document, and repository fetching for Pi. Two tools, no curator, no video, optional proxy, auth headers, and DeepSeek OCR.",
+  "version": "0.2.0",
+  "description": "Web search and page, document, and repository fetching for Pi. Two tools, custom backends, no AI summary, optional proxy and auth.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -10,6 +10,7 @@
   "files": [
     "index.ts",
     "src",
+    "docs",
     "README.md",
     "LICENSE"
   ],
@@ -52,8 +53,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "bun test",
-    "prepublishOnly": "bun run typecheck && bun test"
+    "test": "node --experimental-strip-types --test --test-concurrency=1 \"test/*.test.ts\"",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "dependencies": {
     "defuddle": "^0.19.3",
@@ -69,7 +70,6 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.0.4",
-    "@types/bun": "^1.4.5",
     "@types/node": "^22.10.0",
     "typebox": "1.3.27",
     "typescript": "^5.7.0"

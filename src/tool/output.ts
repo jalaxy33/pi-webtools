@@ -5,20 +5,18 @@ export function formatSearchOutput(results: SearchQueryResult[], maxChars: numbe
 	const parts: string[] = [];
 	for (const result of results) {
 		if (results.length > 1) parts.push(`## Query: "${result.query}"`);
-		parts.push(`Provider: ${result.provider}`);
-		if (result.error) {
-			parts.push(`Error: ${result.error}`);
-			parts.push("");
-			continue;
-		}
+		parts.push(result.providers.length > 0 ? `Providers: ${result.providers.join(", ")}` : "Providers: none");
+		for (const error of result.errors) parts.push(`Error (${error.provider}): ${error.error}`);
 		if (result.results.length === 0) {
 			parts.push("No results.");
 			parts.push("");
 			continue;
 		}
+		const showProvider = result.providers.length > 1;
 		for (const [index, hit] of result.results.entries()) {
 			const date = hit.date ? ` (${hit.date})` : "";
-			parts.push(`${index + 1}. ${hit.title}${date}`);
+			const provider = showProvider ? ` [${hit.provider}]` : "";
+			parts.push(`${index + 1}. ${hit.title}${date}${provider}`);
 			parts.push(`   ${hit.url}`);
 			if (hit.snippet) parts.push(`   ${hit.snippet}`);
 		}

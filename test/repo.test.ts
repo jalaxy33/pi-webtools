@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import { expect } from "./expect.ts";
 import { parseRepoUrl } from "../src/fetch/repo/index.ts";
 
 test("parses GitHub repository, tree, blob, and raw URLs", () => {

@@ -1,6 +1,5 @@
-import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
-import type { Provider, ProviderRequest } from "./types.ts";
+import { backendSettings, type ProviderRequest, type SearchAdapter } from "./types.ts";
 import { firstText, list, record, requestJson } from "./util.ts";
 
 const DAYS: Record<string, number> = {
@@ -10,10 +9,9 @@ const DAYS: Record<string, number> = {
 	year: 365,
 };
 
-export const exa: Provider = {
-	name: "exa",
+export const exa: SearchAdapter = {
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
-		const { apiKey, baseUrl } = providerConfig(request.config, "exa");
+		const { apiKey, baseUrl } = backendSettings(request);
 		if (!apiKey) throw new Error("Exa API key is not configured");
 		const body: Record<string, unknown> = {
 			query: request.query,

@@ -1,28 +1,43 @@
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Config } from "../../platform/config.ts";
+import { assertUrlAllowed } from "../../platform/net.ts";
 import { resolveProxy } from "../../platform/proxy.ts";
 import { git } from "./git.ts";
+import type { RepoTarget } from "./types.ts";
 
-export async function ensureBase(baseDir: string, repoUrl: string, config: Config, signal?: AbortSignal): Promise<void> {
-	if (await isRepoFresh(baseDir, config.repos.refreshHours)) return;
-	if (await exists(baseDir)) await rm(baseDir, { recursive: true, force: true });
-
+export async function ensureBase(baseDir: string, candidates: string[], config: Config, signal?: AbortSignal): Promise<string> {
+	if (await isRepoFresh(baseDir, config.repos.refreshHours)) return candidates[0]!;
 	const parent = dirname(baseDir);
-	const temp = join(parent, `.${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
-	const args = ["clone", "--quiet", "--depth", "1", "--single-branch", "--no-tags", repoUrl, temp];
-	try {
-		await gitWithProxy(args, parent, repoUrl, config, signal);
+	await mkdir(parent, { recursive: true, mode: 0o700 });
+	const errors: string[] = [];
+
+	for (const repoUrl of candidates) {
+		if (signal?.aborted) throw new Error("Aborted");
 		try {
-			await rename(temp, baseDir);
+			await assertUrlAllowed(new URL(repoUrl), config);
+		} catch (error) {
+			errors.push(`${repoUrl}: ${error instanceof Error ? error.message : String(error)}`);
+			continue;
+		}
+		const temp = join(parent, `.${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
+		const args = ["clone", "--quiet", "--depth", "1", "--single-branch", "--no-tags", repoUrl, temp];
+		try {
+			await gitWithProxy(args, parent, repoUrl, config, signal);
+			await rm(baseDir, { recursive: true, force: true }).catch(() => {});
+			try {
+				await rename(temp, baseDir);
+			} catch (error) {
+				await rm(temp, { recursive: true, force: true }).catch(() => {});
+				if (!(await isRepoFresh(baseDir, config.repos.refreshHours))) throw error;
+			}
+			return repoUrl;
 		} catch (error) {
 			await rm(temp, { recursive: true, force: true }).catch(() => {});
-			if (!(await isRepoFresh(baseDir, config.repos.refreshHours))) throw error;
+			errors.push(`${repoUrl}: ${errorMessage(error)}`);
 		}
-	} catch (error) {
-		await rm(temp, { recursive: true, force: true }).catch(() => {});
-		throw new Error(`Repository clone failed: ${errorMessage(error)}`);
 	}
+	throw new Error(`Repository clone failed: ${errors.join("; ")}`);
 }
 
 export async function ensureWorktree(baseDir: string, worktreeDir: string, repoUrl: string, ref: string, config: Config, signal?: AbortSignal): Promise<void> {
@@ -47,6 +62,28 @@ export async function ensureWorktree(baseDir: string, worktreeDir: string, repoU
 		}
 		throw new Error(`Repository worktree failed: ${message}`);
 	}
+}
+
+export function mirrorCandidates(target: RepoTarget, mirrors: Record<string, string[]>): string[] {
+	const templates = mirrors[target.host] ?? [];
+	const urls = templates.map((template) => renderMirror(template, target));
+	urls.push(target.cloneUrl);
+	return urls.filter((url, index) => urls.indexOf(url) === index);
+}
+
+function renderMirror(template: string, target: RepoTarget): string {
+	const values: Record<string, string> = {
+		host: target.host,
+		namespace: target.owner,
+		repo: target.repo,
+		ref: target.kind === "repo" ? target.ref ?? "" : target.ref,
+		path: target.kind === "repo" ? "" : target.path,
+		url: target.cloneUrl,
+	};
+	if (!template.includes("{{")) {
+		return `${template.replace(/\/+$/, "")}/${target.owner}/${target.repo}.git`;
+	}
+	return template.replace(/\{\{([^}]*)\}\}/g, (_match, name: string) => values[name] ?? "");
 }
 
 export async function currentBranch(baseDir: string): Promise<string> {
@@ -81,7 +118,12 @@ async function isRepoFresh(path: string, hours: number): Promise<boolean> {
 }
 
 async function isWorktreeFresh(path: string, hours: number): Promise<boolean> {
-	return isFresh(path, hours);
+	try {
+		const info = await stat(join(path, ".git"));
+		return Date.now() - info.mtimeMs < hours * 3_600_000;
+	} catch {
+		return false;
+	}
 }
 
 async function exists(path: string): Promise<boolean> {

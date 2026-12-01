@@ -1,6 +1,5 @@
-import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
-import type { Provider, ProviderRequest } from "./types.ts";
+import { backendSettings, type ProviderRequest, type SearchAdapter } from "./types.ts";
 import { firstText, queryWithDomains, record, requestJson } from "./util.ts";
 
 const FRESHNESS: Record<string, string> = {
@@ -10,10 +9,9 @@ const FRESHNESS: Record<string, string> = {
 	year: "py",
 };
 
-export const brave: Provider = {
-	name: "brave",
+export const brave: SearchAdapter = {
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
-		const { apiKey, baseUrl } = providerConfig(request.config, "brave");
+		const { apiKey, baseUrl } = backendSettings(request);
 		if (!apiKey) throw new Error("Brave API key is not configured");
 		const params = new URLSearchParams({
 			q: queryWithDomains(request.query, request.domains),

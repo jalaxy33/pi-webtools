@@ -1,5 +1,5 @@
 import type { Config } from "../platform/config.ts";
-import { providerConfig } from "../platform/providers.ts";
+import type { ResolvedBackend } from "../platform/backends.ts";
 import { fetchWithTransport } from "../platform/transport.ts";
 import { isObject } from "../shared/object.ts";
 import { redact } from "../shared/text.ts";
@@ -8,21 +8,25 @@ import type { DocumentInput } from "./types.ts";
 export type OcrResult = {
 	text: string;
 	pages: number;
+	totalPages: number;
+	truncated: boolean;
 };
 
-/**
- * DeepSeek's OCR endpoint returns per-page text directly. It does not store the
- * file in Files API and does not call a chat model. The purpose field must come
- * before the file field in the multipart body.
- */
-export async function recognizeDocument(input: DocumentInput, config: Config, signal?: AbortSignal): Promise<OcrResult> {
-	if (config.documents.ocr.backend !== "deepseek") {
-		throw new Error(`Unsupported OCR backend: ${config.documents.ocr.backend}`);
-	}
-	const { apiKey, baseUrl } = providerConfig(config, "deepseek");
+export async function recognizeDocument(
+	input: DocumentInput,
+	backend: ResolvedBackend,
+	config: Config,
+	output: "text" | "layout",
+	maxPages: number,
+	timeoutSeconds: number,
+	signal?: AbortSignal,
+): Promise<OcrResult> {
+	const apiKey = backend.apiKey;
+	const baseUrl = backend.baseUrl ?? "";
 	if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not configured for document OCR");
-	const { body, contentType } = await multipartBody(config.documents.ocr.purpose, input);
-	const timeout = AbortSignal.timeout(config.documents.ocr.timeoutSeconds * 1000);
+	const purpose = output === "layout" ? "rich_layout_recognition" : "text_recognition";
+	const { body, contentType } = await multipartBody(purpose, input);
+	const timeout = AbortSignal.timeout(timeoutSeconds * 1000);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
 	const response = await fetchWithTransport(`${baseUrl}/v1/tools/ocr`, {
@@ -38,9 +42,7 @@ export async function recognizeDocument(input: DocumentInput, config: Config, si
 	}, config);
 
 	const raw = await response.text();
-	if (!response.ok) {
-		throw new Error(`DeepSeek OCR error ${response.status}: ${redact(raw.slice(0, 300), apiKey)}`);
-	}
+	if (!response.ok) throw new Error(`DeepSeek OCR error ${response.status}: ${redact(raw.slice(0, 300), apiKey)}`);
 	let data: unknown;
 	try {
 		data = JSON.parse(raw.trim());
@@ -57,7 +59,7 @@ export async function recognizeDocument(input: DocumentInput, config: Config, si
 
 	const totalPages = typeof data.page_count === "number" && Number.isFinite(data.page_count) ? data.page_count : data.pages.length;
 	const rendered: string[] = [];
-	for (const [position, entry] of data.pages.slice(0, config.documents.maxPages).entries()) {
+	for (const [position, entry] of data.pages.slice(0, maxPages).entries()) {
 		if (!isObject(entry)) continue;
 		const text = typeof entry.text === "string" ? entry.text.trim() : "";
 		if (!text) continue;
@@ -66,8 +68,8 @@ export async function recognizeDocument(input: DocumentInput, config: Config, si
 		rendered.push(`<!-- Page ${index + 1} -->\n\n${text}${truncated}`);
 	}
 	if (rendered.length === 0) throw new Error("DeepSeek OCR returned no text");
-	const text = rendered.join("\n\n") + (totalPages > config.documents.maxPages ? `\n\n[OCR extracted pages 1-${config.documents.maxPages} of ${totalPages}.]` : "");
-	return { text, pages: totalPages };
+	const text = rendered.join("\n\n") + (totalPages > maxPages ? `\n\n[OCR extracted pages 1-${maxPages} of ${totalPages}.]` : "");
+	return { text, pages: Math.min(data.pages.length, maxPages), totalPages, truncated: totalPages > maxPages };
 }
 
 async function multipartBody(purpose: string, input: DocumentInput): Promise<{ body: Uint8Array; contentType: string }> {
@@ -81,6 +83,6 @@ async function multipartBody(purpose: string, input: DocumentInput): Promise<{ b
 }
 
 function sanitizeFilename(value: string): string {
-	const name = value.split(/[\\/]/).pop()?.replace(/["\r\n]/g, "").trim();
+	const name = value.split(/[\\/]/).pop()?.replace(/[\r\n"]/g, "").trim();
 	return name || "document";
 }

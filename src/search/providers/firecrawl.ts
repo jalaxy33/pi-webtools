@@ -1,6 +1,5 @@
-import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
-import type { Provider, ProviderRequest } from "./types.ts";
+import { backendSettings, type ProviderRequest, type SearchAdapter } from "./types.ts";
 import { firstText, list, record, requestJson } from "./util.ts";
 
 const TBS: Record<string, string> = {
@@ -10,11 +9,10 @@ const TBS: Record<string, string> = {
 	year: "qdr:y",
 };
 
-export const firecrawl: Provider = {
-	name: "firecrawl",
+export const firecrawl: SearchAdapter = {
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
-		const { apiKey, baseUrl } = providerConfig(request.config, "firecrawl");
-		if (!apiKey && !request.config.credentials.firecrawl?.baseUrl) {
+		const { apiKey, baseUrl } = backendSettings(request);
+		if (!apiKey && !request.backend.configuredBaseUrl) {
 			throw new Error("Firecrawl API key is not configured");
 		}
 		const body: Record<string, unknown> = {

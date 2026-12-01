@@ -9,7 +9,7 @@ export type SearchHit = {
 
 export type SearchQueryResult = {
 	query: string;
-	provider: string;
-	results: SearchHit[];
-	error: string | null;
+	providers: string[];
+	results: Array<SearchHit & { provider: string }>;
+	errors: Array<{ provider: string; error: string }>;
 };

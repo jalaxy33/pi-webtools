@@ -1,12 +1,15 @@
-import { providerConfig } from "../../platform/providers.ts";
 import type { SearchHit } from "../types.ts";
-import type { Provider, ProviderRequest } from "./types.ts";
-import { firstText, list, record, requestJson } from "./util.ts";
+import { backendSettings, type ProviderRequest, type SearchAdapter } from "./types.ts";
+import { firstText, list, queryWithDomains, record, requestJson } from "./util.ts";
 
-export const anysearch: Provider = {
-	name: "anysearch",
+export const anysearch: SearchAdapter = {
 	async search(request: ProviderRequest): Promise<SearchHit[]> {
-		const { apiKey, baseUrl } = providerConfig(request.config, "anysearch");
+		const { apiKey, baseUrl } = backendSettings(request);
+		const RECENCY_DAYS: Record<string, number> = { day: 1, week: 7, month: 30, year: 365 };
+		const base = queryWithDomains(request.query, request.domains);
+		const query = request.recency
+			? `${base} after:${new Date(Date.now() - RECENCY_DAYS[request.recency]! * 86_400_000).toISOString().slice(0, 10)}`
+			: base;
 		const data = record(await requestJson(
 			`${baseUrl}/v1/search`,
 			{
@@ -15,7 +18,7 @@ export const anysearch: Provider = {
 					...(apiKey ? { "Authorization": `Bearer ${apiKey}` } : {}),
 					"Content-Type": "application/json",
 				},
-				body: JSON.stringify({ query: request.query, max_results: Math.min(request.numResults, 10) }),
+				body: JSON.stringify({ query, max_results: Math.min(request.numResults, 10) }),
 			},
 			request.config.search.timeoutSeconds,
 			request.signal,
